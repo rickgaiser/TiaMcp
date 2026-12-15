@@ -59,8 +59,8 @@ Runs on TIA Portal V21 and V21.1 (see README, TIA Portal version). For object ty
 
 | Object | List | Create | Read | Update | Rename | Delete | Notes |
 |---|---|---|---|---|---|---|---|
-| Screen | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | `.xml` (Openness XML); duplicate screen numbers refused before import (TIA Portal V21 terminates itself) |
-| Screen template / pop-up screen | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | `.xml` |
+| Screen | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | `.screen.hmi.yml` with its text and font files, converted from the Openness XML; raw `.xml`. Duplicate screen numbers refused before import (TIA Portal V21 terminates itself); so is overwriting a screen with objects Openness doesn't export (trend or alarm view, ...) - see README, Known limitations |
+| Screen template / pop-up screen | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | As a screen |
 | Screen / template / pop-up folder | ⚠️ | ✅ | — | — | ❌ | ❌ | Folders follow the tree; created on write; empty folders not listed |
 | HMI tag table | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | `.xml` |
 | Text list | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | `.xml` |

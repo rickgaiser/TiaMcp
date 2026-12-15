@@ -161,11 +161,12 @@ public sealed class SourceTreeItem
     public IEnumerable<KeyValuePair<string, SourceTreeFile>> WritableFiles =>
         Files.Where(f => !SourceTreeManifest.IsReadOnlyCompanion(f.Key));
 
-    // A Unified screen read as JSON by a version that had no other format for it, rather than
-    // because someone asked for the raw format: its next read gives the YAML files instead.
+    // A screen read as JSON (Unified) or XML (classic) by a version that had no other format for it,
+    // rather than because someone asked for the raw format: its next read gives the YAML files instead.
     [JsonIgnore]
-    public bool IsOldScreenJson =>
-        WritableFiles.Any() && WritableFiles.All(f => f.Value.Format == SourceFormat.Json) && !Formats.Contains(SourceFormat.HmiYml);
+    public bool IsOldScreenFormat =>
+        Kind is "HMI screen" or "HMI screen template" or "HMI pop-up screen"
+        && WritableFiles.Any() && WritableFiles.All(f => f.Value.Format is SourceFormat.Json or SourceFormat.Xml) && !Formats.Contains(SourceFormat.HmiYml);
 }
 
 // The Multiuser mark state of an item, over the markable objects it is made of: one for a block,

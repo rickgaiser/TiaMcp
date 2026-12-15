@@ -809,7 +809,7 @@ Without filter or deviceName, a project of more than 200 items only gets counts 
     }
 
     [McpServerTool(Name = "read_source_tree")]
-    [Description(@"Export project source to disk, into folders that mirror the TIA Portal project tree: <targetDirectory>/<PLC>/Program blocks/<group path>/..., .../PLC tags/..., .../PLC data types/..., .../PLC alarm text lists/<list>.csv and .../Watch and force tables/<group path>/<table>.csv; <targetDirectory>/<HMI>/HMI tags/..., .../Text lists/<list>.csv (WinCC Unified), .../Screens/<group path>/<screen>/<screen>.screen.hmi.yml with its text, font and script files (WinCC Unified; raw on request: .../Screens/<group path>/<screen>.json), .../Scripts/<module>.js (global modules; read-only) and .../HMI alarms/ (DiscreteAlarms.csv, AnalogAlarms.csv, AlarmClasses.csv - fixed files, alarms have no groups in Openness); for a classic WinCC HMI .../HMI tags/, Screens/, Screen templates/, Pop-up screens/ (each with their folders) and Text lists/, as native Openness XML, and .../VB scripts/<folder path>/<script>.vbs (the code; .xml on request). Classic graphic lists are skipped (exporting one crashes TIA Portal V21). <PLC> and <HMI> are the names TIA Portal's project tree shows (an HMI on a PC station by the station's name; project_status lists them), as in the '=== name ===' headers; tools also take the software's own name. Read the files with your file tools; edit them and call write_source_tree to write the changes back.
+    [Description(@"Export project source to disk, into folders that mirror the TIA Portal project tree: <targetDirectory>/<PLC>/Program blocks/<group path>/..., .../PLC tags/..., .../PLC data types/..., .../PLC alarm text lists/<list>.csv and .../Watch and force tables/<group path>/<table>.csv; <targetDirectory>/<HMI>/HMI tags/..., .../Text lists/<list>.csv (WinCC Unified), .../Screens/<group path>/<screen>/<screen>.screen.hmi.yml with its text, font and script files (WinCC Unified; raw on request: .../Screens/<group path>/<screen>.json), .../Scripts/<module>.js (global modules; read-only) and .../HMI alarms/ (DiscreteAlarms.csv, AnalogAlarms.csv, AlarmClasses.csv - fixed files, alarms have no groups in Openness); for a classic WinCC HMI .../Screens/, Screen templates/, Pop-up screens/ (each with their folders; a folder per screen with the same kind of .screen.hmi.yml files, .xml on request), HMI tags/ and Text lists/ as native Openness XML, and .../VB scripts/<folder path>/<script>.vbs (the code; .xml on request). Classic graphic lists are skipped (exporting one crashes TIA Portal V21). <PLC> and <HMI> are the names TIA Portal's project tree shows (an HMI on a PC station by the station's name; project_status lists them), as in the '=== name ===' headers; tools also take the software's own name. Read the files with your file tools; edit them and call write_source_tree to write the changes back.
 
 Pass items to read only part of the project (much faster than a full read): e.g. one block to look at or refresh, a group, or a section such as 'Screens' or 'HMI tags'. A read overwrites the selected items' files, including unsaved edits to them. An item that no longer exists in the project (deleted or renamed in TIA Portal) has its files deleted.
 
@@ -960,6 +960,7 @@ Writing rules per file type:
 - PLC alarm text list CSV ('PLC alarm text lists/<list>.csv'): From, To, Text [language]... Only existing user lists (create a new list in TIA Portal). The write patches a fresh export of all lists and imports it, so other lists are untouched; a removed row deletes that entry (not when writing a tree read from another project); a language column left out stays unchanged. Every list's language must be a project language.
 - WinCC Unified text list CSV ('Text lists/<list>.csv'): the same columns as a PLC alarm text list; To = From for a single value. The default entry (the text for any value no other row has) is the row From = Default, To empty - not 0,0, which is the value 0. A new file creates the list (the HMI needs at least one list already, made in TIA Portal). The write patches a fresh export of all lists of the HMI, imports it and checks the result, so other lists are untouched; a removed row deletes that entry (not when writing a tree read from another project); a language column left out stays unchanged. Show a list on a screen with a SymbolicIOField's ""ResourceList"": ""<list>"". Delete a list with delete_hmi_text_list.
 - Classic WinCC VB script .vbs: the code only; it is patched into a fresh export of the script, name/type/parameters stay. A new script needs its .xml.
+- Classic WinCC screen, screen template or pop-up screen ('Screens/<group path>/<screen>/<screen>.screen.hmi.yml' with .screen.TextLibrary.hmi.yml and .screen.FontLibrary.hmi.yml): the same layout as a Unified screen, but with classic's own names (ObjectType: Hmi.Screen.Button, ScreenItems, Events/Press/EventHandler/FunctionListEntries). 'X AS Link' refers to another object by name (a tag, screen, ...), X AS Ref: '@Screen' to the screen itself, 'X AS Double'/'AS Int32'/'AS String' gives the type of a function parameter. Values at their default are left out; what you leave out is gone or back at its default. Colors are names or 0xFFRRGGBB. A write replaces the whole screen, so a screen with objects Openness doesn't export (a trend or alarm view, ...; the read notes it) is refused. Move a line, polyline or polygon by its Points. Copy a screen by copying its folder and giving the folder, every file and the name below 'Screens:' the new name, and the screen a Number not used by another screen (left out, it is 1).
 - Classic WinCC XML (screens, templates, pop-ups, tag tables, VB scripts, text lists): native Openness XML as read; <Name> must match the file name. A new screen needs a <Number> not used by another screen - checked before the import (a duplicate number makes TIA Portal V21 terminate itself).
 - WinCC Unified global script modules ('Scripts/<module>.js', TIA Portal's own export): read-only. write_source_tree refuses an edited or new module; create, change or delete it in TIA Portal, then read it again.
 - WinCC Unified screen ('Screens/<group path>/<screen>/', the files of TIA Portal V21.1's own export): <screen>.screen.hmi.yml (the screen), .screen.TextLibrary.hmi.yml and .screen.FontLibrary.hmi.yml (texts per language and fonts, referred to as TextLibrary.Text_1), .screen.VirtualEventModule.hmi.js and .screen.VirtualTriggerModule.hmi.js (the scripts of events and of script dynamizations); a file is absent when it would be empty. An import replaces the whole screen with what the files hold, or refuses them and changes nothing: what you leave out is gone or back at its default. A new item needs only its ObjectType, position and what differs from the default; the order of Items is the z-order. A text must be a reference: add it to the TextLibrary file. Removing an item that had a ValueConverter means removing that entry below ValueConverters too. TIA Portal renumbers texts, converters and entries, so read the file again before the next edit (the write refreshes it). Copy a screen by copying its folder and giving the folder, every file, the name below 'Screens:' and the ScriptFile entries the new name. A screen name can't contain a '.'. An existing screen stays in its group. HMI tags and property names that don't exist are imported without an error by TIA Portal; write_source_tree warns about them. Property names are the Openness names (describe_hmi_item_type).
@@ -1515,7 +1516,7 @@ Writes '<sourceDirectory>/_import_report.txt' with one CREATED/UPDATED/SKIPPED/F
     // read it in; an empty list (and no formats function) means the formats the tree already has
     // it in (manifest), else its own format. Formats a kind doesn't have are left out.
     // progress gets each item right before its export, counted per kind.
-    // upgrade: read what the tree only has in an old format (IsOldScreenJson) in its own format; not
+    // upgrade: read what the tree only has in an old format (IsOldScreenFormat) in its own format; not
     // for a comparison with the tree.
     private async Task<(List<ExportedItem> Items, List<string> Devices)> ExportItems(Func<string, string, string, string, IReadOnlyCollection<string>?>? formats, string? deviceName, SourceTreeManifest? manifest, ProgressLog? progress = null, bool openWatchTables = false, bool upgrade = false)
     {
@@ -1531,7 +1532,7 @@ Writes '<sourceDirectory>/_import_report.txt' with one CREATED/UPDATED/SKIPPED/F
                 {
                     var requested = formats == null ? Array.Empty<string>() : formats(device, kind.Name, groupPath, name);
                     if (requested == null) return null;
-                    if (requested.Count == 0 && !(upgrade && manifest?.Find(device, kind.Name, name)?.IsOldScreenJson == true))
+                    if (requested.Count == 0 && !(upgrade && manifest?.Find(device, kind.Name, name)?.IsOldScreenFormat == true))
                         requested = manifest?.Find(device, kind.Name, name)?.WritableFiles.Select(f => f.Value.Format).Distinct().ToList() ?? new List<string>();
                     return requested.Where(kind.Formats.Contains).ToList();
                 }
@@ -1610,7 +1611,7 @@ Writes '<sourceDirectory>/_import_report.txt' with one CREATED/UPDATED/SKIPPED/F
                 entry.Files[file.Path] = new SourceTreeFile { Hash = SourceTreeManifest.Hash(file.Content), Format = SourceTreeManifest.FormatOf(file.Path) };
                 if (KeepsBase(file.Path)) WriteBase(root, file.Path, file.Content);
             }
-            if (manifest.Find(item.Device, item.Kind, item.Name) is { IsOldScreenJson: true } old) entry.Formats = old.Formats;
+            if (manifest.Find(item.Device, item.Kind, item.Name) is { IsOldScreenFormat: true } old) entry.Formats = old.Formats;
             manifest.Set(entry);
         }
     }
@@ -1643,9 +1644,10 @@ Writes '<sourceDirectory>/_import_report.txt' with one CREATED/UPDATED/SKIPPED/F
             // comment was removed, or everything at the old place of an item moved to another group.
             if (previous != null)
             {
-                if (previous.IsOldScreenJson && item.Files.All(f => SourceTreeManifest.FormatOf(f.Path) != SourceFormat.Json))
+                if (previous.IsOldScreenFormat && item.Files.Any(f => SourceTreeManifest.FormatOf(f.Path) == SourceFormat.HmiYml))
                 {
-                    upgraded.Add(Describe(item.Kind, item.GroupPath, item.Name));
+                    var raw = previous.WritableFiles.First().Value.Format;
+                    upgraded.Add($"{Describe(item.Kind, item.GroupPath, item.Name)} [{raw}]");
                     if (!written) kept.AddRange(previous.Files.Where(f => KeepEdit(root, f.Key, f.Value.Hash)).Select(f => f.Key + EditedSuffix));
                 }
                 foreach (var old in previous.Files.Keys.Where(k => !item.Files.Any(f => string.Equals(f.Path, k, StringComparison.OrdinalIgnoreCase))))
@@ -1668,7 +1670,7 @@ Writes '<sourceDirectory>/_import_report.txt' with one CREATED/UPDATED/SKIPPED/F
 
         var notes = new List<string>();
         if (upgraded.Count > 0)
-            notes.Add($"{upgraded.Count} screen(s) that this tree had as .json, from an older TiaMcp, are now {ScreenDocuments.MainSuffix} files in a folder per screen; the .json was removed. For the raw .json, read e.g. \"{upgraded[0]} [json]\".");
+            notes.Add($"{upgraded.Count} screen(s) that this tree had as .json or .xml, from an older TiaMcp, are now {ScreenDocuments.MainSuffix} files in a folder per screen; the old file was removed. For the raw format, read e.g. \"{upgraded[0]}\".");
         if (kept.Count > 0)
             notes.Add($"WARNING {kept.Count} of them had edits that were not in the project. Those are kept in {string.Join(", ", kept.Take(5))}{(kept.Count > 5 ? ", ..." : "")}: make them again in the new files.");
         return notes;

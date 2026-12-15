@@ -478,9 +478,9 @@ public sealed class TiaSession
         return Read(() => _connection.ListHmiClassicObjects(hmiName));
     }
 
-    public Task<IReadOnlyList<HmiClassicObjectXml>> ReadHmiClassicObjectsAsync(string hmiName, Func<string, string, string, bool>? include, ExportingItem? exporting = null)
+    public Task<IReadOnlyList<HmiClassicObjectXml>> ReadHmiClassicObjectsAsync(string hmiName, Func<string, string, string, bool>? include, ExportingItem? exporting = null, bool withDefaults = true)
     {
-        return Read(() => _connection.ReadHmiClassicObjects(hmiName, include, exporting));
+        return Read(() => _connection.ReadHmiClassicObjects(hmiName, include, exporting, withDefaults));
     }
 
     public Task<int> CountHmiClassicGraphicListsAsync(string hmiName)

@@ -30,7 +30,8 @@ Special features that make TiaMcp fast for LLM's and human-readable friendly:
 | PLC alarm text list (user list) | `.csv`, Excel-compatible (synthesized from TIA's Excel export) | Yes | Yes (existing lists) |
 | PLC watch table, force table | `.csv`, Excel-compatible (synthesized from the Openness XML) | Yes | Yes (force table read-only) |
 | Text list (WinCC Unified) | `.csv`, Excel-compatible (synthesized from TIA's YAML export) | Yes | Yes |
-| Classic WinCC (Comfort/Advanced/RT Advanced): screens, screen templates, pop-up screens, tag tables, text lists | `.xml`, native Openness XML | Yes | Yes |
+| Screen, screen template, pop-up screen (classic WinCC: Comfort/Advanced/RT Advanced) | `.screen.hmi.yml` with its text and font files, in the style of the Unified screens (converted from the Openness XML). Raw: `.xml` | Yes | Yes |
+| Tag table, text list (classic WinCC) | `.xml`, native Openness XML | Yes | Yes |
 | VB script (classic WinCC) | `.vbs` (the code, from the XML export), or `.xml` | Yes | Yes (new scripts from `.xml`) |
 | Raw export of any block, UDT, PLC tag table or watch table, next to or instead of the formats above | `.xml`, SimaticML as Openness exports it | Yes | Yes |
 | Fail-safe (F-) block, F-DB | `.s7dcl` / `.s7res` (readable view) + `.xml` | Yes | Through `.xml` (safety login needed) |
@@ -193,7 +194,7 @@ A screen is a folder `Screens/<group>/<name>/` with the files of TIA Portal V21.
 - When you remove an item, also remove its entry below `ValueConverters`.
 - TIA Portal imports tags and property names that don't exist without an error; `write_source_tree` warns about them.
 - Graphics are only referred to by name; the files themselves are not exported.
-- A tree from an older TiaMcp has its screens as `.json`. They become these files the next time they are read, or written: a `.json` you edited can still be written. If you read before writing, your edited `.json` is kept as `<name>.json.edited`.
+- A tree from an older TiaMcp has its screens as `.json` (classic WinCC: `.xml`). They become these files the next time they are read, or written: a file you edited can still be written. If you read before writing, your edited file is kept as `<name>.json.edited`.
 
 ### TIA Portal V21
 
@@ -229,6 +230,37 @@ A screen can also be read as the Openness object model itself: `HMI screen 'Over
 - Faceplates must be in the **project library**. `list_library_types` gives the `ContainedType` (`V<version>\<type>`), `read_faceplate_type` the interface. A UDT-typed interface property takes the HMI tag name as its value; texts are plain text. An interface property bound to a tag is an object, `{"type": "Tag", "Tag": "<HMI tag>"}`: a plain string is a static value.
 - Writing is slow: every item goes through Openness separately, so creating, copying or force-writing a screen of a few hundred items takes about a minute. An edited screen only gets its changed properties written, by comparing the file with its copy as last read (`.base/` in the tree).
 - `HmiSystemDiagnosisControl.ScriptDiagnosisOverviewText` and the `SystemDiagnosisControlScriptBlock` of its script columns are never read or written: reading them crashes TIA Portal V21.
+
+## Classic WinCC screens
+
+Screens, screen templates and pop-up screens of Comfort and Advanced panels have the same layout: a folder per screen with `<name>.screen.hmi.yml`, `<name>.screen.TextLibrary.hmi.yml` and `<name>.screen.FontLibrary.hmi.yml`. TIA Portal has no such format for them; TiaMcp converts its Openness XML, so the object, property and function names are classic's own:
+
+```yaml
+        ScreenItems:
+          Start:
+            ObjectType: Hmi.Screen.Button
+            BackColor: 0xFF636571
+            Left: 20
+            Top: 80
+            Events:
+              Press:
+                EventHandler:
+                  FunctionListEntries:
+                    SetTag:
+                      Type: SystemFunction
+                      Parameters:
+                        Tag AS Link: Pump_Run
+                        Value AS Double: 1
+            TextOff: TextLibrary.Text_1
+```
+
+- The files hold the whole screen, without the values TIA Portal has as default: what you leave out is removed or goes back to its default.
+- `AS Link` refers to another object by name (a tag, a screen, ...), `AS Ref: '@Screen'` to the screen itself, `AS Double`, `AS Int32`, `AS String`, ... say what type a value has.
+- Copy a screen by copying its folder; give the folder, the files and the name below `Screens:` the new name, and the screen a free `Number`.
+- Nothing is lost in the conversion: a screen that holds something the YAML can't express is read as `.xml`, with a note. Read `HMI screen 'Main' [xml]` to get the raw XML of any screen; that can be written too.
+- What follows from other values is not in the files: the position and size of a line, polyline or polygon (move it by its `Points`), the radius of a circle or ellipse. A `.xml` in which these contradict each other is refused: it makes TIA Portal terminate itself.
+- A screen with objects that Openness doesn't export (such as a trend or alarm view) can be read, but not overwritten; see [Known limitations](#known-limitations).
+- TIA Portal numbers the `TabIndex` of a screen's objects again, without gaps, when it imports the screen.
 
 ## GRAPH (S7-GRAPH/SFC) blocks
 
@@ -294,12 +326,12 @@ TIA Portal doesn't import F-blocks from `.s7dcl`, so an F-block is read with its
     VB scripts/<folder path>/                     (classic only)
       SomeScript.vbs/xml
     Screens/<group path>/
-      Overview/Overview.screen.hmi.yml, ...       (Unified)
-      Overview.json/xml                           (Unified raw/classic)
+      Overview/Overview.screen.hmi.yml, ...
+      Overview.json/xml                           (raw: Unified/classic)
     Screen templates/<group path>/                (classic only)
-      Template.xml
+      Template/Template.screen.hmi.yml, ...
     Pop-up screens/<group path>/                  (classic only)
-      Popup.xml
+      Popup/Popup.screen.hmi.yml, ...
     Text lists/
       States.csv/xml                              (Unified/classic)
   _export_summary.txt
@@ -326,7 +358,7 @@ PLC watch tables: one CSV per table in `Watch and force tables/<group path>/`, r
 
 WinCC Unified text lists: one CSV per list in `Text lists/`, with the same columns as a PLC alarm text list (`From`, `To`, one `Text [language]` column per project language); the list's default entry (the text for every value no other row has) is the row with `From` = `Default` and an empty `To`. Openness only reads and writes all lists of an HMI at once (as TIA Portal's YAML export), so a write starts from a fresh export, changes only the lists being written, imports that and checks what TIA Portal made of it; removing a row deletes that entry (not when writing a tree read from another project). A new CSV creates a list, but only next to an existing one: create the HMI's first list in TIA Portal. Show a list on a screen with a SymbolicIOField's `"ResourceList": "<list>"`. System text lists are not exported.
 
-Classic WinCC objects are native Openness XML (the `DocumentInfo` block is left out so an unchanged object reads back identically). They are written in dependency order (text lists, tag tables, VB scripts, templates and pop-ups, screens); a screen whose `<Number>` is already used by another screen is refused before the import, since TIA Portal V21 terminates itself on that. A VB script is read as `.vbs`, its code only; writing it patches the code into a fresh export, so name, Sub/Function type and parameters stay as they are. A new script needs its `.xml` (copy a similar script's and rename it); edit the `.xml` to change the parameters. Graphic lists are not exported: exporting one crashed TIA Portal V21 (`InvalidCastException` in `UpdateOpenLinks`); a full read reports them as SKIPPED.
+Classic WinCC screens, templates and pop-ups are YAML files (see [Classic WinCC screens](#classic-wincc-screens)); tag tables and text lists are native Openness XML (the `DocumentInfo` block is left out so an unchanged object reads back identically). They are written in dependency order (text lists, tag tables, VB scripts, templates and pop-ups, screens); a screen whose `Number` is already used by another screen is refused before the import, since TIA Portal V21 terminates itself on that; so is an object whose name is already used in another folder. A VB script is read as `.vbs`, its code only; writing it patches the code into a fresh export, so name, Sub/Function type and parameters stay as they are. A new script needs its `.xml` (copy a similar script's and rename it); edit the `.xml` to change the parameters. Graphic lists are not exported: exporting one crashed TIA Portal V21 (`InvalidCastException` in `UpdateOpenLinks`); a full read reports them as SKIPPED.
 
 `_manifest.json` (version 2; an older version 1 manifest is still read) records what each item looked like when it was read, and in which formats. An item that was changed in TIA Portal since then is refused rather than overwritten (`force` overrides this). To write only a few items, pass `itemList` with the tree; a folder holding just some files in the same layout (no `_manifest.json`) is also written, but without these checks.
 
@@ -358,5 +390,6 @@ AGPL-3.0 (see [LICENSE](LICENSE)). Contributions require signing the [CLA](CLA.m
 - WinCC Unified screen-item groups are not in Openness V21: a grouped item reads as an ordinary item of the screen, with its position (`Left`/`Top`, `Points`, `CenterX`/`CenterY`) relative to the group, whose own position can't be read. Several grouped shapes can therefore read back at the same spot near 0,0. A write that doesn't change their position leaves them where they are; check the layout around grouped graphics in TIA Portal, or ungroup them there.
 - GRAPH blocks can only be created by cloning an existing one (see the GRAPH section above), not from scratch.
 - A write doesn't make the instance DB of a new FB: add its `.s7dcl` to the tree or call `create_plc_instance_db`. The write result names called blocks that don't exist.
+- Openness leaves some objects out of the export of a classic WinCC screen without an error, such as trend and alarm views, and an import would delete them. `read_source_tree` notes such a screen, and `write_source_tree` refuses to overwrite it, as YAML and as `.xml`; change it in TIA Portal. TiaMcp sees it by a gap in the tab order, so it misses a left-out object that is the last in the tab order or not in it. The compiler doesn't report the loss. After writing a screen that has such a view, check it in TIA Portal before you save the project.
 - Classic WinCC (Comfort/Advanced/RT Advanced): alarms are not reachable through Openness; graphic lists are skipped (export crashes TIA Portal V21); objects can't be renamed or deleted through TiaMcp yet.
 - PLC alarm text lists: only existing user lists can be written; the screen-number check for classic screens exports every screen once per write (about a minute for ~50 screens).

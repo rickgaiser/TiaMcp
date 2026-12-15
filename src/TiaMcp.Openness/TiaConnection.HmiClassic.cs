@@ -44,6 +44,9 @@ public static class HmiClassicKinds
         ["Hmi.Screen.Screen"] = Screen,
     };
 
+    // The kinds that can also be written as YAML (see ScreenYaml.FromXml).
+    public static bool IsScreen(string kind) => kind is Screen or ScreenTemplate or PopupScreen;
+
     public static bool HasFolders(string kind) => kind != TextList && kind != GraphicList;
 }
 
@@ -73,14 +76,14 @@ public sealed partial class TiaConnection
 
     private sealed class ClassicItem
     {
-        public ClassicItem(string name, Action<FileInfo> export)
+        public ClassicItem(string name, Action<FileInfo, ExportOptions> export)
         {
             Name = name;
             Export = export;
         }
 
         public string Name { get; }
-        public Action<FileInfo> Export { get; }
+        public Action<FileInfo, ExportOptions> Export { get; }
     }
 
     private sealed class ClassicFolder
@@ -108,49 +111,49 @@ public sealed partial class TiaConnection
         f.Name,
         () => f.Folders.Select(c => Wrap(c)).ToList(),
         n => Wrap(f.Folders.Create(n)),
-        () => f.Screens.Select(s => new ClassicItem(s.Name, fi => s.Export(fi, ExportOptions.WithDefaults))).ToList(),
+        () => f.Screens.Select(s => new ClassicItem(s.Name, (fi, e) => s.Export(fi, e))).ToList(),
         (fi, o) => f.Screens.Import(fi, o));
 
     private static ClassicFolder Wrap(ClassicScreenTemplateFolder f) => new(
         f.Name,
         () => f.Folders.Select(c => Wrap(c)).ToList(),
         n => Wrap(f.Folders.Create(n)),
-        () => f.ScreenTemplates.Select(s => new ClassicItem(s.Name, fi => s.Export(fi, ExportOptions.WithDefaults))).ToList(),
+        () => f.ScreenTemplates.Select(s => new ClassicItem(s.Name, (fi, e) => s.Export(fi, e))).ToList(),
         (fi, o) => f.ScreenTemplates.Import(fi, o));
 
     private static ClassicFolder Wrap(ClassicScreenPopupFolder f) => new(
         f.Name,
         () => f.Folders.Select(c => Wrap(c)).ToList(),
         n => Wrap(f.Folders.Create(n)),
-        () => f.ScreenPopups.Select(s => new ClassicItem(s.Name, fi => s.Export(fi, ExportOptions.WithDefaults))).ToList(),
+        () => f.ScreenPopups.Select(s => new ClassicItem(s.Name, (fi, e) => s.Export(fi, e))).ToList(),
         (fi, o) => f.ScreenPopups.Import(fi, o));
 
     private static ClassicFolder Wrap(ClassicTagFolder f) => new(
         f.Name,
         () => f.Folders.Select(c => Wrap(c)).ToList(),
         n => Wrap(f.Folders.Create(n)),
-        () => f.TagTables.Select(t => new ClassicItem(t.Name, fi => t.Export(fi, ExportOptions.WithDefaults))).ToList(),
+        () => f.TagTables.Select(t => new ClassicItem(t.Name, (fi, e) => t.Export(fi, e))).ToList(),
         (fi, o) => f.TagTables.Import(fi, o));
 
     private static ClassicFolder Wrap(ClassicVBScriptFolder f) => new(
         f.Name,
         () => f.Folders.Select(c => Wrap(c)).ToList(),
         n => Wrap(f.Folders.Create(n)),
-        () => f.VBScripts.Select(s => new ClassicItem(s.Name, fi => s.Export(fi, ExportOptions.WithDefaults))).ToList(),
+        () => f.VBScripts.Select(s => new ClassicItem(s.Name, (fi, e) => s.Export(fi, e))).ToList(),
         (fi, o) => f.VBScripts.Import(fi, o));
 
     private static ClassicFolder Wrap(ClassicTextListComposition lists) => new(
         HmiClassicKinds.TextList,
         () => Enumerable.Empty<ClassicFolder>(),
         null,
-        () => lists.Select(l => new ClassicItem(l.Name, fi => l.Export(fi, ExportOptions.WithDefaults))).ToList(),
+        () => lists.Select(l => new ClassicItem(l.Name, (fi, e) => l.Export(fi, e))).ToList(),
         (fi, o) => lists.Import(fi, o));
 
     private static ClassicFolder Wrap(ClassicGraphicListComposition lists) => new(
         HmiClassicKinds.GraphicList,
         () => Enumerable.Empty<ClassicFolder>(),
         null,
-        () => lists.Select(l => new ClassicItem(l.Name, fi => l.Export(fi, ExportOptions.WithDefaults))).ToList(),
+        () => lists.Select(l => new ClassicItem(l.Name, (fi, e) => l.Export(fi, e))).ToList(),
         (fi, o) => lists.Import(fi, o));
 
     private static ClassicFolder GetClassicRoot(HmiTarget target, string kind) => kind switch
@@ -210,10 +213,11 @@ public sealed partial class TiaConnection
     /// <summary>
     /// Exports the selected objects as Openness XML text. The DocumentInfo block (export time,
     /// installed products) is removed so an unchanged object always gives the same text.
+    /// Without withDefaults, values at their default are left out; an import sets those again.
     /// Graphic lists are never exported: in TIA Portal V21 that crashed the whole TIA Portal
     /// process (InvalidCastException String -> HmiOpenLink in UpdateOpenLinks).
     /// </summary>
-    public IReadOnlyList<HmiClassicObjectXml> ReadHmiClassicObjects(string hmiName, Func<string, string, string, bool>? include, ExportingItem? exporting = null)
+    public IReadOnlyList<HmiClassicObjectXml> ReadHmiClassicObjects(string hmiName, Func<string, string, string, bool>? include, ExportingItem? exporting = null, bool withDefaults = true)
     {
         EnsureConnected();
         var target = GetHmiTarget(hmiName);
@@ -239,7 +243,7 @@ public sealed partial class TiaConnection
                 var file = new FileInfo(Path.Combine(tempDir, $"{index}.xml"));
                 try
                 {
-                    item.Export(file);
+                    item.Export(file, withDefaults ? ExportOptions.WithDefaults : ExportOptions.None);
                     var doc = XDocument.Load(file.FullName);
                     doc.Root?.Element("DocumentInfo")?.Remove();
                     result.Add(new HmiClassicObjectXml(kind, path, item.Name, doc.ToString(), null));
@@ -300,7 +304,7 @@ public sealed partial class TiaConnection
                     _classicScreenNumbers[target.Name] = screenNumbers;
                 }
                 if (screenNumbers.TryGetValue(n, out var owner) && owner != name)
-                    return new SimpleResult(false, $"Nothing was written: screen number {n} is already used by screen '{owner}' (importing it would make TIA Portal terminate itself). Change <Number> to a free number.");
+                    return new SimpleResult(false, $"Nothing was written: screen number {n} is already used by screen '{owner}' (importing it would make TIA Portal terminate itself). Give it a free Number.");
             }
 
             var root = GetClassicRoot(target, kind);
@@ -348,7 +352,8 @@ public sealed partial class TiaConnection
             {
                 var attributes = element.Element("AttributeList");
                 var name = attributes?.Element("Name")?.Value;
-                int? number = int.TryParse(attributes?.Element("Number")?.Value, out var n) ? n : null;
+                // An XML without default values leaves out number 1.
+                int? number = int.TryParse(attributes?.Element("Number")?.Value, out var n) ? n : kind == HmiClassicKinds.Screen ? 1 : null;
                 return (kind, string.IsNullOrWhiteSpace(name) ? null : name, number);
             }
         }
@@ -369,7 +374,7 @@ public sealed partial class TiaConnection
                     var file = new FileInfo(Path.Combine(tempDir, $"{index++}.xml"));
                     try
                     {
-                        item.Export(file);
+                        item.Export(file, ExportOptions.WithDefaults);
                         var (_, _, number) = DetectClassicXml(file);
                         if (number is int n) result[n] = item.Name;
                         else errors.Add($"'{item.Name}': no <Number> in export");
