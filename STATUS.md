@@ -4,7 +4,7 @@ Implementation status per object type. **List** = enumerate all objects of that 
 
 ✅ supported · ⚠️ partial (see notes) · ❌ not supported · — not applicable
 
-For object types TiaMcp doesn't support yet, the notes say what the Openness API (TIA Portal V21) offers for them.
+Runs on TIA Portal V21 and V21.1 (see README, TIA Portal version). For object types TiaMcp doesn't support yet, the notes say what the Openness API (TIA Portal V21) offers for them.
 
 ## PLC
 
@@ -46,8 +46,8 @@ For object types TiaMcp doesn't support yet, the notes say what the Openness API
 | HMI tag table group | ✅ | ✅ | — | — | ✅ | ✅ | Empty groups are listed as `Group/` |
 | Alarm class | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | `AlarmClasses.csv` |
 | Alarm (discrete / analog) | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | `DiscreteAlarms.csv` / `AnalogAlarms.csv` (a removed row deletes the alarm). Texts in the editing language only |
-| Screen | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `.json`, built from the object model (Openness has no screen export) |
-| Screen item (incl. faceplate) | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | Through the screen JSON: properties, dynamizations, events, faceplate interface. No z-order control |
+| Screen | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `.screen.hmi.yml` with its text, font and script files. V21.1: native Openness export. V21 has none: made from and written to the object model, without groups, layers and some fonts (see README). Raw: `.json` |
+| Screen item (incl. faceplate) | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | Through the screen files: properties, dynamizations, events, faceplate interface. Z-order only on V21.1 (the order in the file) |
 | Screen group | ✅ | ✅ | — | — | ✅ | ✅ | Empty groups are listed as `Group/` |
 | Script module (global) | ✅ | ❌ | ✅ | ❌ | ❌ | ❌ | `Scripts/<module>.js`, native Openness export; read-only |
 | Text list | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | `.csv` per list, the columns of a PLC alarm text list (the default entry is a `Default` row); written by patching a fresh YAML export of all lists (a removed row deletes the entry). The HMI needs one list made in TIA Portal before others can be created. Openness has no rename |
@@ -73,7 +73,7 @@ For object types TiaMcp doesn't support yet, the notes say what the Openness API
 | Object | List | Create | Read | Update | Rename | Delete | Notes |
 |---|---|---|---|---|---|---|---|
 | TIA Portal instance | ✅ | ✅ | — | — | — | — | Create: start the GUI (`tia_connect` `startPortal`) |
-| Project | — | ❌ | ✅ | ✅ | ❌ | ❌ | Open/close, status, save, save as. Protected projects (user management) can't be opened through Openness yet |
+| Project | — | ❌ | ✅ | ✅ | ❌ | ❌ | Open/close, status, save, save as. Saving a project from an older TIA Portal version (V21 in V21.1) needs `save_project` `saveAsNewVersion`. Protected projects (user management) can't be opened through Openness yet |
 | Multiuser local session | — | ❌ | ✅ | ❌ | — | — | Open with `tia_connect`; `project_status` tells whether the server has newer changes and lists marked objects. The source tree records each item's mark state and refuses writing items marked by others or not up to date. Refresh: not in Openness (use the GUI); commit: not exposed yet |
 | Source tree | — | — | ✅ | ✅ | — | — | All source is read and written through it; partial reads; writes back only changes, refuses items changed in TIA Portal since the read; never deletes items. Progress window with a Cancel button, `_progress.log` and MCP progress notifications; time per phase in the result |
 

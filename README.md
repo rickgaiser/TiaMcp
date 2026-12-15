@@ -25,7 +25,7 @@ Special features that make TiaMcp fast for LLM's and human-readable friendly:
 | PLC tag table | `.csv`, Excel-compatible (synthesized) | Yes | Yes |
 | HMI tag table (WinCC Unified) | `.csv`, Excel-compatible (synthesized) | Yes | Yes |
 | HMI alarms (WinCC Unified) | `.csv`, Excel-compatible (synthesized) | Yes | Yes |
-| Screen (WinCC Unified), incl. faceplates | `.json` (synthesized from the object model) | Yes | Yes |
+| Screen (WinCC Unified), incl. faceplates | `.screen.hmi.yml` with its text, font and script files: native Openness export on TIA Portal V21.1, the same files made from the object model on V21. Raw: `.json` (the object model) | Yes | Yes |
 | Global script module (WinCC Unified) | `.js`, native Openness export | Yes | Read-only |
 | PLC alarm text list (user list) | `.csv`, Excel-compatible (synthesized from TIA's Excel export) | Yes | Yes (existing lists) |
 | PLC watch table, force table | `.csv`, Excel-compatible (synthesized from the Openness XML) | Yes | Yes (force table read-only) |
@@ -41,8 +41,18 @@ All source is read and written as files in a [source tree](#source-tree) on disk
 
 ## Prerequisites
 
-- TIA Portal V21 installed, with Openness access enabled for your Windows user (Openness API group membership).
+- TIA Portal V21 or V21.1 installed, with Openness access enabled for your Windows user (Openness API group membership).
 - .NET Framework 4.8.
+
+### TIA Portal version
+
+TiaMcp is built against the V21 Openness API and loads the newest API of the TIA Portal install it picks, from the Openness entries in the registry. A server only sees TIA Portal instances of that one version, so it picks, when it starts: the version in the environment variable `TIAMCP_TIA_VERSION` (`"21"`, `"21.1"`) if set; else the version of the running TIA Portal, when all running instances are one version; else the newest installed. `tia_connect`, `list_tia_instances` and `project_status` name the version in use and why; `list_tia_instances` and `tia_connect` also name running instances of another version. To switch versions, set the variable in the server's `env` and restart the server:
+
+```json
+"tia": { "command": "C:\\path\\to\\TiaMcp.Host.exe", "args": [], "env": { "TIAMCP_TIA_VERSION": "21.1" } }
+```
+
+A project from an older version (a V21 project open in V21.1) is converted when it is saved, after which older versions can't open it; its project file is renamed (`.ap21` becomes `.ap21_1`). `save_project` refuses that unless `saveAsNewVersion: true`; `save_project_as` saves a converted copy and leaves the original as it was.
 
 ## Building
 
@@ -78,7 +88,7 @@ All MCP tools exposed by the server, grouped by area.
 | `tia_connect` | Attach to an open project or Multiuser local session, or open one by path (`.apXX` or `.alsXX`). With several instances running it picks the one by the project it has open; pass `processId` (from `list_tia_instances`) when that isn't clear. `startPortal: true` starts the TIA Portal GUI when none is running and opens `projectPath` in it. When TIA Portal closes and reopens the project (a Multiuser check-in or refresh, another Openness client) or the server restarts, the next tool call attaches to it again by itself and says so |
 | `list_tia_instances` | List running TIA Portal instances with no Openness prompt: PID, open project, GUI or not, and the attached Openness clients. Warns when the user isn't in the `Siemens TIA Openness` group |
 | `project_status` | Report unsaved-changes state, author, last-saved info; for a Multiuser local session also whether the server has newer changes, and the marked objects. Openness can't refresh a local session: do that in the TIA Portal GUI |
-| `save_project` / `save_project_as` | Save in place, or save a copy to a new folder; for Multiuser local sessions, save is local-only and Save As is unsupported |
+| `save_project` / `save_project_as` | Save in place, or save a copy to a new folder; for Multiuser local sessions, save is local-only and Save As is unsupported. Saving a project from an older TIA Portal version converts it: `save_project` needs `saveAsNewVersion: true` for that (V21.1+) |
 | `close_project` | Close the connected project; closing a Multiuser local session does not commit it to the server |
 | `list_project` | List PLC and HMI software with their blocks (language, number and numbering mode such as `FB44 auto`, consistency), UDTs, tag tables and empty groups â€” names only, fast; filter by text, block number (`FB44`), numbering mode (`auto`/`fixed`) or software |
 
@@ -155,7 +165,47 @@ Full argument descriptions are on each tool via MCP `[Description]` attributes â
 
 ## WinCC Unified screens
 
-Openness has no export format for Unified screens, so in the source tree a screen is `Screens/<group>/<name>.json`, JSON built from the Openness object model. Keys are the exact Openness property names; lower-case keys are reserved for items, dynamizations, events and the item name/type:
+A screen is a folder `Screens/<group>/<name>/` with the files of TIA Portal V21.1's own screen export; a file that would be empty is absent:
+
+| File | Holds |
+|---|---|
+| `<name>.screen.hmi.yml` | The screen: properties, layers, items, dynamizations, events, faceplate interfaces |
+| `<name>.screen.TextLibrary.hmi.yml`, `<name>.screen.FontLibrary.hmi.yml` | Texts (per project language) and fonts; the screen refers to them (`Text: TextLibrary.Text_1`) |
+| `<name>.screen.VirtualEventModule.hmi.js`, `<name>.screen.VirtualTriggerModule.hmi.js` | The scripts of its events and of its script dynamizations |
+
+```yaml
+          Level:
+            ObjectType: HmiIOField
+            Left: 20
+            Top: 80
+            Width: 120
+            Height: 30
+            Dynamics:
+              ProcessValue:
+                ObjectType: HmiTagDynamic
+                Tag: Tank1_Level
+                Property: ProcessValue
+```
+
+- The files hold the whole screen: what you leave out is removed or goes back to its default. On V21.1 a write replaces the screen, or is refused by TIA Portal and changes nothing. It takes 2 to 8 s per screen, plus a read before and after.
+- A new item needs only its type, position and what differs from the default. The order of the items is their z-order.
+- Copy a screen by copying its folder and giving the folder, the files, the name below `Screens:` and the `ScriptFile` entries the new name.
+- When you remove an item, also remove its entry below `ValueConverters`.
+- TIA Portal imports tags and property names that don't exist without an error; `write_source_tree` warns about them.
+- Graphics are only referred to by name; the files themselves are not exported.
+- A tree from an older TiaMcp has its screens as `.json`. They become these files the next time they are read, or written: a `.json` you edited can still be written. If you read before writing, your edited `.json` is kept as `<name>.json.edited`.
+
+### TIA Portal V21
+
+V21 has no export or import for Unified screens, so TiaMcp makes the same files from the Openness object model and writes them back through it. V21.1 can import them as they are. What is different from V21.1:
+
+- A write sends only what differs from the screen in the project, so it doesn't touch what the files lack. A new screen goes item by item: about a minute for a few hundred items. Failures are reported per property and the rest still applies.
+- Openness V21 doesn't show groups, layers, fonts other than Arial, Siemens Sans, SimSun and Times New Roman (the files say Arial), which axis a trend uses, formulas, and the other languages of faceplate texts. These are not in the files and stay as they are in the project; the read notes what it can see is missing. Items in a group have coordinates relative to the group.
+- The order of the items, layers and new items in a group can't be written; `write_source_tree` says so.
+
+### Raw format (.json)
+
+A screen can also be read as the Openness object model itself: `HMI screen 'Overview' [json]` gives `Screens/<group>/<name>.json`, which can be written too. Keys are the exact Openness property names; lower-case keys are reserved for items, dynamizations, events and the item name/type:
 
 ```json
 {
@@ -244,7 +294,8 @@ TIA Portal doesn't import F-blocks from `.s7dcl`, so an F-block is read with its
     VB scripts/<folder path>/                     (classic only)
       SomeScript.vbs/xml
     Screens/<group path>/
-      Overview.json/xml                           (Unified/classic)
+      Overview/Overview.screen.hmi.yml, ...       (Unified)
+      Overview.json/xml                           (Unified raw/classic)
     Screen templates/<group path>/                (classic only)
       Template.xml
     Pop-up screens/<group path>/                  (classic only)
@@ -254,7 +305,7 @@ TIA Portal doesn't import F-blocks from `.s7dcl`, so an F-block is read with its
   _export_summary.txt
   _manifest.json
   _progress.log                                   (what the last read or write did, live)
-  .base/                                          (Unified screens as last read)
+  .base/                                          (.json screens as last read)
 ```
 
 Each PLC and HMI is named as TIA Portal's project tree shows it: a PLC by its CPU (the S7 station above it isn't shown), an HMI on a PC station or panel by that station (`PC_1`, not its `HMI_RT_1`). A station holding more than one software (an HMI and a software PLC) keeps the software names. These names are the folders and the `=== ... ===` headers; every tool also accepts the software's own name. A tree read by an older TiaMcp has its folders moved to the new names on the next read or write. `project_status` lists both names per software.

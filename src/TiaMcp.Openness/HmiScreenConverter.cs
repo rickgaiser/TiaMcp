@@ -79,9 +79,14 @@ internal sealed class HmiScreenConverter
 
     private readonly Language? _language;
 
-    public HmiScreenConverter(Language? editingLanguage)
+    // Set when the JSON is read to be written as YAML (see ScreenYaml): then a text holds all of
+    // these languages, and parts that YAML writes as a whole aren't reduced to what differs.
+    private readonly IReadOnlyList<Language>? _allLanguages;
+
+    public HmiScreenConverter(Language? editingLanguage, IReadOnlyList<Language>? allLanguages = null)
     {
         _language = editingLanguage;
+        _allLanguages = allLanguages;
     }
 
     // ---- item types ----
@@ -135,7 +140,7 @@ internal sealed class HmiScreenConverter
     {
         var json = new JsonObject { [NameKey] = screen.Name };
         MoveInto(SerializeScreenRaw(screen), json);
-        Prune(json, defaults?.Invoke(typeof(HmiScreen), null));
+        Prune(json, defaults?.Invoke(typeof(HmiScreen), null), _allLanguages != null);
 
         var items = new JsonArray();
         foreach (HmiScreenItemBase item in screen.ScreenItems)
@@ -148,7 +153,7 @@ internal sealed class HmiScreenConverter
     {
         var json = SerializeItemRaw(item);
         var containedType = json["ContainedType"]?.GetValue<string>();
-        Prune(json, defaults?.Invoke(item.GetType(), containedType));
+        Prune(json, defaults?.Invoke(item.GetType(), containedType), _allLanguages != null);
         return json;
     }
 
@@ -281,7 +286,8 @@ internal sealed class HmiScreenConverter
             }
             else
             {
-                json[name!] = InterfaceValueToJson(TryGetValue(Prop(t, "Value")!, element));
+                var value = TryGetValue(Prop(t, "Value")!, element);
+                json[name!] = _allLanguages != null ? TypedInterfaceValue(value) : InterfaceValueToJson(value);
             }
         }
         return json.Count > 0 ? json : null;
@@ -357,21 +363,27 @@ internal sealed class HmiScreenConverter
 
     // Drops everything equal to a freshly created object of the same type, so a read shows what
     // was actually configured. Only AlwaysKeep survives unconditionally.
-    public static void Prune(JsonObject json, JsonObject? defaults)
+    // forYaml: keeps whole what YAML writes as a whole (a font, a text, a typed value) and the
+    // static value of a dynamized property, which is the dynamization's default.
+    public static void Prune(JsonObject json, JsonObject? defaults, bool forYaml = false)
     {
         if (defaults == null) return;
+        var dynamized = forYaml ? json[DynamizationsKey] as JsonObject : null;
         foreach (var key in json.Select(kv => kv.Key).ToList())
         {
             if (AlwaysKeep.Contains(key) || !defaults.ContainsKey(key)) continue;
             var value = json[key];
             var def = defaults[key];
+            if (dynamized?.ContainsKey(key) == true && value?.ToString().Length > 0) continue;
+            if (forYaml && value is JsonObject whole && !JsonNode.DeepEquals(value, def)
+                && (whole.ContainsKey("StrikeOut") || whole.ContainsKey(ScreenYaml.TextKey) || whole.ContainsKey(ScreenYaml.DataTypeKey))) continue;
             if (JsonNode.DeepEquals(value, def))
             {
                 json.Remove(key);
             }
             else if (value is JsonObject vo && def is JsonObject dobj)
             {
-                Prune(vo, dobj);
+                Prune(vo, dobj, forYaml);
                 if (vo.Count == 0) json.Remove(key);
             }
         }
@@ -416,7 +428,8 @@ internal sealed class HmiScreenConverter
     // baseJson: the screen as last read, known to still match the project. Then only what differs
     // from it is written - setting every property of every item takes minutes for a large screen.
     // defaultsOf: see ScreenJson.ChangedSince.
-    public WriteStats WriteScreen(HmiScreen screen, JsonObject json, bool deleteMissing, JsonObject? baseJson = null, Func<JsonObject, JsonObject?>? defaultsOf = null)
+    // patch: what to write of json, when the caller worked that out itself (see ScreenYaml.Changes).
+    public WriteStats WriteScreen(HmiScreen screen, JsonObject json, bool deleteMissing, JsonObject? baseJson = null, Func<JsonObject, JsonObject?>? defaultsOf = null, JsonObject? patch = null)
     {
         var stats = new WriteStats();
         var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -425,7 +438,8 @@ internal sealed class HmiScreenConverter
             foreach (var node in all)
                 if (node is JsonObject o && o[NameKey] is JsonValue n && n.TryGetValue<string>(out var s)) keep.Add(s);
         }
-        if (baseJson != null) json = ScreenJson.ChangedSince(json, baseJson, defaultsOf);
+        if (patch != null) json = patch;
+        else if (baseJson != null) json = ScreenJson.ChangedSince(json, baseJson, defaultsOf);
 
         ApplyObject(screen, json, "screen", stats.Messages, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { NameKey, ItemsKey, "Name" });
 
@@ -460,6 +474,9 @@ internal sealed class HmiScreenConverter
             stats.Messages.Add("deleteMissing ignored: the JSON has no \"items\" array.");
         }
 
+        if (_oneLanguageTexts.Count > 0)
+            stats.Messages.Add($"WARNING Openness takes these texts in the editing language ({_language?.Culture.Name}) only, their other languages are not written: {string.Join(", ", _oneLanguageTexts.Take(5))}{(_oneLanguageTexts.Count > 5 ? $" and {_oneLanguageTexts.Count - 5} more" : "")}.");
+        _oneLanguageTexts.Clear();
         return stats;
     }
 
@@ -519,7 +536,8 @@ internal sealed class HmiScreenConverter
         {
             var key = kv.Key;
             var node = kv.Value;
-            if (skip != null && skip.Contains(key)) continue;
+            // What only ScreenYaml has use for.
+            if (key[0] == '$' || (skip != null && skip.Contains(key))) continue;
             var keyPath = $"{path}.{key}";
             if (!leafKeys.Contains(key)) SetValues(target, pending, messages);
 
@@ -548,19 +566,22 @@ internal sealed class HmiScreenConverter
                 var prop = FindProperty(target.GetType(), key);
                 if (prop == null)
                 {
-                    messages.Add($"FAILED '{keyPath}': '{target.GetType().Name}' has no property '{key}' (see describe_hmi_item_type).");
+                    // A file of a newer TIA Portal can hold more than this one knows: an import leaves that out too.
+                    messages.Add($"{(_allLanguages != null ? "WARNING" : "FAILED")} '{keyPath}': '{target.GetType().Name}' has no property '{key}' (see describe_hmi_item_type).");
                     continue;
                 }
 
                 var pt = prop.PropertyType;
                 if (pt == typeof(MultilingualText))
                 {
-                    WriteText(prop.GetValue(target) as MultilingualText, node is JsonValue v ? v.ToString() : node?.ToJsonString() ?? "");
+                    var text = prop.GetValue(target) as MultilingualText;
+                    if (Texts(node) is { } texts) WriteTexts(text, texts, keyPath, messages);
+                    else WriteText(text, _language, node is JsonValue v ? v.ToString() : node?.ToJsonString() ?? "");
                 }
                 else if (IsLeafType(pt))
                 {
                     var current = currentValues.TryGetValue(prop.Name, out var c) ? c : TryGetValue(prop, target);
-                    var value = JsonToValue(node, pt, current);
+                    var value = JsonToValue(OneLanguage(node, keyPath), pt, current);
                     if (!IsSettable(prop))
                     {
                         // Read-only values that a screen read emits (e.g. a bitmask entry's
@@ -677,6 +698,7 @@ internal sealed class HmiScreenConverter
     {
         var existing = ((IEnumerable)composition).Cast<object>().ToList();
         var compType = composition.GetType();
+        DeleteOtherTypes(existing, array);
         // Create(BitDynamizationType) adds a whole set of entries at once (e.g. both bits of a
         // single bit table): the ones after the first serve the next JSON entries.
         var spare = new Queue<object>();
@@ -779,6 +801,20 @@ internal sealed class HmiScreenConverter
         }
     }
 
+    // A mapping table keeps the conditions of a type it had before: those would take the places of
+    // the ones that are wanted.
+    private static void DeleteOtherTypes(List<object> existing, JsonArray array)
+    {
+        var wanted = new HashSet<string>(array.Select(e => (e as JsonObject)?[TypeKey]?.ToString() ?? ""), StringComparer.OrdinalIgnoreCase);
+        if (wanted.Count == 0 || wanted.Contains("")) return;
+        foreach (var element in existing.Where(e => !wanted.Contains(ShortTypeName(e.GetType())) && !wanted.Contains(e.GetType().Name)).ToList())
+        {
+            try { Invoke(element.GetType().GetMethod("Delete", Type.EmptyTypes)!, element, Array.Empty<object>()); }
+            catch { continue; /* replaced or deleted by position then */ }
+            existing.Remove(element);
+        }
+    }
+
     private static IEnumerable<Type> ElementSubtypes(Type compositionType)
     {
         var declared = IndexerType(compositionType);
@@ -810,6 +846,7 @@ internal sealed class HmiScreenConverter
         {
             var keyPath = $"{path}.{kv.Key}";
             var element = find?.Invoke(composition, new object[] { kv.Key });
+            var node = OneLanguage(kv.Value, keyPath);
             if (element == null)
             {
                 messages.Add($"FAILED '{keyPath}': no interface property '{kv.Key}'. Available: {string.Join(", ", available)}.");
@@ -819,10 +856,10 @@ internal sealed class HmiScreenConverter
             try
             {
                 var ui = element as UIBase;
-                if (IsDynamizationJson(kv.Value))
+                if (IsDynamizationJson(node))
                 {
                     if (ui == null) { messages.Add($"FAILED '{keyPath}': this interface property cannot be dynamized."); continue; }
-                    ApplyInterfaceDynamization(ui, kv.Key, kv.Value!, keyPath, messages);
+                    ApplyInterfaceDynamization(ui, kv.Key, node!, keyPath, messages);
                 }
                 else
                 {
@@ -830,7 +867,7 @@ internal sealed class HmiScreenConverter
                     // that doesn't fit leaves the binding alone.
                     var valueProp = Prop(element.GetType(), "Value")!;
                     var current = TryGetValue(valueProp, element);
-                    var value = JsonToValue(kv.Value, typeof(object), current);
+                    var value = JsonToValue(node, typeof(object), current);
                     var dyns = ui == null ? new List<DynamizationBase>() : ui.Dynamizations.Cast<DynamizationBase>().ToList();
                     foreach (var dyn in dyns) dyn.Delete();
                     if (current is string currentText && value is string newText && ProjectTextToPlain(currentText) is { } currentPlain
@@ -1034,9 +1071,15 @@ internal sealed class HmiScreenConverter
     private const string ProjectTextHeader = "<?xml version=\"1.0\" encoding=\"utf-8\"?><ProjectText xmlns=\"http://www.siemens.com/Industry/2009/10/01/Automation/FormattedText\">";
 
     // Unified screen texts are stored like alarm texts, see UnifiedText.
-    private string? ReadText(MultilingualText? text)
+    private JsonNode? ReadText(MultilingualText? text)
     {
         if (text == null) return null;
+        if (_allLanguages != null)
+        {
+            var texts = new JsonObject();
+            foreach (var language in _allLanguages) texts[language.Culture.Name] = HtmlToPlain(text.Items.Find(language)?.Text ?? "");
+            return new JsonObject { [ScreenYaml.TextKey] = texts };
+        }
         var item = _language != null ? text.Items.Find(_language) : null;
         if (item == null) return null;
         // An empty text is "", not left out: a new item's default text (e.g. "Text") isn't empty.
@@ -1046,10 +1089,36 @@ internal sealed class HmiScreenConverter
 
     private static string HtmlToPlain(string raw) => UnifiedText.HtmlToPlain(raw);
 
-    private void WriteText(MultilingualText? text, string value)
+    // The languages of a text that came from a YAML file, see ScreenYaml.
+    private static JsonObject? Texts(JsonNode? node) => (node as JsonObject)?[ScreenYaml.TextKey] as JsonObject;
+
+    private void WriteTexts(MultilingualText? text, JsonObject texts, string path, List<string> messages)
     {
-        if (text == null || _language == null) return;
-        var item = text.Items.Find(_language);
+        foreach (var kv in texts)
+        {
+            var language = _allLanguages?.FirstOrDefault(l => string.Equals(l.Culture.Name, kv.Key, StringComparison.OrdinalIgnoreCase));
+            if (language != null) WriteText(text, language, kv.Value?.ToString() ?? "");
+            else if (kv.Value?.ToString().Length > 0) messages.Add($"WARNING '{path}': the project has no language {kv.Key}, its text is left out.");
+        }
+    }
+
+    private readonly List<string> _oneLanguageTexts = new();
+
+    // Openness takes only the editing language where the value isn't a text of its own: a
+    // faceplate property, a condition of a dynamization.
+    private JsonNode? OneLanguage(JsonNode? node, string path)
+    {
+        if (Texts(node) is not { } texts) return node;
+        var value = texts.FirstOrDefault(t => string.Equals(t.Key, _language?.Culture.Name, StringComparison.OrdinalIgnoreCase)).Value?.ToString() ?? "";
+        if (texts.Any(t => (t.Value?.ToString() ?? "") != value))
+            _oneLanguageTexts.Add($"'{path}'");
+        return JsonValue.Create(value);
+    }
+
+    private static void WriteText(MultilingualText? text, Language? language, string value)
+    {
+        if (text == null || language == null) return;
+        var item = text.Items.Find(language);
         if (item == null) return;
 
         var current = item.Text ?? "";
@@ -1086,17 +1155,40 @@ internal sealed class HmiScreenConverter
     private static JsonNode? InterfaceValueToJson(object? value) =>
         value is string text && ProjectTextToPlain(text) is { } plain ? JsonValue.Create(plain) : LeafToJson(value);
 
+    // What YAML says of a static interface value besides the value itself. A text comes in one
+    // language only: Openness doesn't give the others.
+    private JsonNode? TypedInterfaceValue(object? value)
+    {
+        switch (value)
+        {
+            case string text when ProjectTextToPlain(text) is { } plain:
+                return ScreenJsonTypes.Text(plain, _allLanguages!.Select(l => l.Culture.Name).ToList());
+            case null or string or Color:
+                return LeafToJson(value);
+            default:
+                var type = Type.GetTypeCode(value.GetType()) switch
+                {
+                    TypeCode.Boolean => "Bool",
+                    TypeCode.SByte => "SInt", TypeCode.Byte => "USInt", TypeCode.Int16 => "Int", TypeCode.UInt16 => "UInt",
+                    TypeCode.Int32 => "DInt", TypeCode.UInt32 => "UDInt", TypeCode.Int64 => "LInt", TypeCode.UInt64 => "ULInt",
+                    TypeCode.Single => "Real", TypeCode.Double => "LReal",
+                    _ => null,
+                };
+                return type == null ? LeafToJson(value) : new JsonObject { [ScreenYaml.DataTypeKey] = type, ["Value"] = LeafToJson(value) };
+        }
+    }
+
     // ---- value conversion ----
 
-    private static bool IsLeafType(Type t) =>
+    internal static bool IsLeafType(Type t) =>
         t.IsPrimitive || t.IsEnum || t == typeof(string) || t == typeof(decimal) || t == typeof(Color) || t == typeof(object)
         || (Nullable.GetUnderlyingType(t) is { } u && IsLeafType(u));
 
-    private static bool IsComposition(Type t) =>
+    internal static bool IsComposition(Type t) =>
         t != typeof(string) && typeof(IEnumerable).IsAssignableFrom(t) && typeof(IEngineeringComposition).IsAssignableFrom(t);
 
     // Faceplate/custom-control interfaces: element type with PropertyName (read-only) + Value.
-    private static bool IsInterfaceComposition(Type t)
+    internal static bool IsInterfaceComposition(Type t)
     {
         var element = IndexerType(t);
         return element != null && Prop(element, "PropertyName") != null && Prop(element, "Value") != null;
@@ -1132,9 +1224,9 @@ internal sealed class HmiScreenConverter
         return depth;
     }
 
-    private static PropertyInfo? Prop(Type t, string name) => GetProperties(t).FirstOrDefault(p => p.Name == name);
+    internal static PropertyInfo? Prop(Type t, string name) => GetProperties(t).FirstOrDefault(p => p.Name == name);
 
-    private static Type? IndexerType(Type t) =>
+    internal static Type? IndexerType(Type t) =>
         t.GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.Name == "Item" && p.GetIndexParameters() is { Length: 1 } ip && ip[0].ParameterType == typeof(int))
             .OrderByDescending(p => InheritanceDepth(p.DeclaringType))
@@ -1239,7 +1331,8 @@ internal sealed class HmiScreenConverter
 
     private static Color ParseColor(string text)
     {
-        var hex = text.Trim();
+        // As TIA Portal's own files have it: 'Yellow 70%', '0xB3FFFF00'.
+        var hex = ScreenYaml.ParseColor(text) ?? text.Trim();
         if (hex.StartsWith("#")) hex = hex.Substring(1);
         if (Regex.IsMatch(hex, "^[0-9A-Fa-f]{6}$")) hex = "FF" + hex;
         if (Regex.IsMatch(hex, "^[0-9A-Fa-f]{8}$"))

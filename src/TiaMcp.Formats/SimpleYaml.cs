@@ -10,8 +10,8 @@ namespace TiaMcp.Formats;
 // A node of the YAML subset that TIA Portal's own exports use (see SimpleYaml).
 public abstract class YNode { }
 
-// Style: how the scalar is written - ' ' plain, '\'' single-quoted, '"' double-quoted. A scalar
-// read from a file keeps its style, so an unchanged file is written back byte for byte.
+// Style: how the scalar is written - ' ' plain, '\'' single-quoted, '"' double-quoted, '|' a block of
+// lines (how a screen's text library holds a text of several lines). A scalar read from a file keeps its style, so an unchanged file is written back byte for byte.
 public sealed class YScalar : YNode
 {
     public YScalar(string value, char style) { Value = value; Style = style; }
@@ -47,9 +47,9 @@ public sealed class YSeq : YNode
 }
 
 /// <summary>
-/// The block-style YAML subset of TIA Portal's own exports (WinCC Unified text lists): nested
-/// mappings, sequences of scalars, plain/single/double-quoted one-line scalars, comment lines
-/// before the first key. Anything else (block scalars, anchors, flow collections that aren't
+/// The block-style YAML subset of TIA Portal's own exports (WinCC Unified text lists and screens):
+/// nested mappings, sequences of scalars, plain/single/double-quoted one-line scalars, literal
+/// blocks ('|'), comment lines before the first key. Anything else (folded blocks, anchors, flow collections that aren't
 /// empty, mappings inside sequences) is a FormatException rather than a guess. Emit(Parse(x))
 /// gives x back for what TIA writes, which callers check before they import a changed file.
 /// </summary>
@@ -71,7 +71,12 @@ public static class SimpleYaml
         public int Number { get; }
         public int Indent { get; }
         public string Text { get; }
+
+        // The text of the literal block this line starts ("key: |-", "- |+").
+        public string? Block { get; set; }
     }
+
+    private static readonly Regex BlockStart = new(@"^(?:- |.*: )\|(?<indent>[1-9])?(?<chomp>[-+])?$");
 
     public static Document Parse(string text)
     {
@@ -97,7 +102,9 @@ public static class SimpleYaml
             var indent = line.Length - line.TrimStart(' ').Length;
             var content = line.Substring(indent).TrimEnd();
             if (content.StartsWith("#")) throw new FormatException($"line {i + 1}: comment lines are only expected at the top");
-            lines.Add(new Line(i + 1, indent, content));
+            var parsed = new Line(i + 1, indent, content);
+            lines.Add(parsed);
+            if (BlockStart.Match(content) is { Success: true } block) parsed.Block = ReadBlock(raw, ref i, indent, block);
         }
 
         var pos = 0;
@@ -112,6 +119,31 @@ public static class SimpleYaml
         return new Document(header.ToString(), root, newLine);
     }
 
+    // The lines below raw[i] that are indented more than it; leaves i at the block's last line.
+    private static string ReadBlock(string[] raw, ref int i, int parentIndent, Match start)
+    {
+        var content = new List<string>();
+        var indent = start.Groups["indent"].Success ? parentIndent + int.Parse(start.Groups["indent"].Value, CultureInfo.InvariantCulture) : -1;
+        // The last element of raw is what follows the file's last newline: not a line of its own.
+        for (; i + 1 < raw.Length - (raw[raw.Length - 1].Length == 0 ? 1 : 0); i++)
+        {
+            var line = raw[i + 1];
+            var lineIndent = line.Length - line.TrimStart(' ').Length;
+            if (line.Trim(' ').Length == 0) { content.Add(indent >= 0 && line.Length > indent ? line.Substring(indent) : ""); continue; }
+            if (lineIndent <= parentIndent) break;
+            if (indent < 0) indent = lineIndent;
+            if (lineIndent < indent) throw new FormatException($"line {i + 2}: less indented than the text block it is in");
+            content.Add(line.Substring(indent));
+        }
+        var text = string.Join("\n", content) + "\n";
+        return start.Groups["chomp"].Value switch
+        {
+            "+" => text,
+            "-" => text.TrimEnd('\n'),
+            _ => text.TrimEnd('\n') + "\n",
+        };
+    }
+
     private static bool IsSeqItem(string text) => text == "-" || text.StartsWith("- ");
 
     private static YMap ParseMap(List<Line> lines, ref int pos, int indent)
@@ -123,7 +155,11 @@ public static class SimpleYaml
             var (key, rest) = SplitKey(line);
             pos++;
             YNode value;
-            if (rest.Length > 0)
+            if (line.Block != null)
+            {
+                value = new YScalar(line.Block, '|');
+            }
+            else if (rest.Length > 0)
             {
                 value = rest == "{}" ? new YMap { Flow = true } : rest == "[]" ? new YSeq { Flow = true } : ParseScalar(rest, line.Number);
             }
@@ -155,6 +191,7 @@ public static class SimpleYaml
             var line = lines[pos];
             var rest = line.Text.Length > 1 ? line.Text.Substring(2).Trim() : "";
             pos++;
+            if (line.Block != null) { seq.Items.Add(new YScalar(line.Block, '|')); continue; }
             if (rest.Length == 0) throw new FormatException($"line {line.Number}: a nested block in a sequence is not supported");
             if (rest[0] != '\'' && rest[0] != '"' && (rest.Contains(": ") || rest.EndsWith(":")))
                 throw new FormatException($"line {line.Number}: a mapping in a sequence is not supported");
@@ -253,7 +290,8 @@ public static class SimpleYaml
                     sb.Append(nl);
                     break;
                 case YScalar s:
-                    sb.Append(' ').Append(Format(s)).Append(nl);
+                    sb.Append(' ');
+                    EmitScalar(sb, s, indent, nl);
                     break;
                 case YMap m when m.Entries.Count == 0 && m.Flow:
                     sb.Append(" {}").Append(nl);
@@ -270,10 +308,26 @@ public static class SimpleYaml
                     foreach (var item in q.Items)
                     {
                         if (item is not YScalar scalar) throw new InvalidOperationException("only scalars in a sequence");
-                        sb.Append(' ', indent).Append("- ").Append(Format(scalar)).Append(nl);
+                        sb.Append(' ', indent).Append("- ");
+                        EmitScalar(sb, scalar, indent, nl);
                     }
                     break;
             }
+        }
+    }
+
+    private static void EmitScalar(StringBuilder sb, YScalar scalar, int indent, string nl)
+    {
+        if (scalar.Style != '|') { sb.Append(Format(scalar)).Append(nl); return; }
+        var keep = scalar.Value.EndsWith("\n");
+        var lines = (keep ? scalar.Value.Substring(0, scalar.Value.Length - 1) : scalar.Value).Split('\n');
+        // A block's indentation is that of its first line, unless stated.
+        var first = lines.FirstOrDefault(l => l.Length > 0) ?? " ";
+        sb.Append('|').Append(first[0] == ' ' ? "2" : "").Append(keep ? '+' : '-').Append(nl);
+        foreach (var line in lines)
+        {
+            if (line.Length > 0) sb.Append(' ', indent + 2).Append(line);
+            sb.Append(nl);
         }
     }
 

@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Siemens.Engineering;
 using Siemens.Engineering.HmiUnified;
 using Siemens.Engineering.HmiUnified.UI.Base;
@@ -19,8 +22,8 @@ public sealed partial class TiaConnection
 {
     // ---- WinCC Unified screens ----
     // Same layout as HMI tag tables: a flat root composition plus a group tree, names unique per
-    // HMI. Screen content goes through HmiScreenConverter (JSON), since Openness has no
-    // export/import for Unified screens.
+    // HMI. From V21.1 Openness exports and imports a screen as a set of files (ExportHmiScreen,
+    // ImportHmiScreen). V21 has neither: there its content goes through HmiScreenConverter (JSON).
 
     private const string ScratchScreenPrefix = "__TiaMcp_Scratch_";
     private static readonly JsonSerializerOptions ScreenJsonOptions = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
@@ -29,6 +32,9 @@ public sealed partial class TiaConnection
     // faceplates), so a read can leave out everything still at its default - per HMI, as defaults
     // can follow from the device (e.g. its screen size). Null = sampling failed.
     private readonly Dictionary<string, JsonObject?> _screenDefaults = new(StringComparer.Ordinal);
+
+    // The same for a screen that is read to be written as YAML: its texts hold every language.
+    private readonly Dictionary<string, JsonObject?> _screenYamlDefaults = new(StringComparer.Ordinal);
 
     private HmiScreenConverter NewScreenConverter() => new(_project!.LanguageSettings.EditingLanguage);
 
@@ -248,6 +254,117 @@ public sealed partial class TiaConnection
         }
     }
 
+    // Whether the connected TIA Portal exports and imports Unified screens itself (V21.1+).
+    public static bool HasHmiScreenDocuments => OpennessFeatures.HasScreenDocuments;
+
+    // TIA Portal's own export of a screen, its files named after stem (see ScreenDocuments).
+    public ExportResult ExportHmiScreen(string hmiName, string screenName, string stem)
+    {
+        EnsureConnected();
+        var software = GetHmiSoftware(hmiName);
+        var screen = FindHmiScreenByName(software.Screens, software.ScreenGroups, screenName);
+        if (screen == null) return new ExportResult(false, Array.Empty<BlockDocument>(), $"Screen '{screenName}' not found in HMI '{hmiName}'.");
+
+        try
+        {
+            return WithScreenDirectory(directory =>
+            {
+                OpennessFeatures.ExportScreen(screen, directory, stem);
+                var documents = directory.GetFiles().OrderBy(f => f.Name.EndsWith(ScreenDocuments.MainSuffix, StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(f => f.Name, StringComparer.Ordinal)
+                    .Select(f => new BlockDocument(f.Name, ScreenDocuments.Normalize(f.Name, File.ReadAllText(f.FullName)))).ToList();
+                return documents.Any(d => d.FileName.EndsWith(ScreenDocuments.MainSuffix, StringComparison.OrdinalIgnoreCase))
+                    ? new ExportResult(true, documents, null)
+                    : new ExportResult(false, Array.Empty<BlockDocument>(), $"the export of the screen gave no {ScreenDocuments.MainSuffix} file.");
+            });
+        }
+        catch (Exception ex) when (!IsLostProject(ex))
+        {
+            return new ExportResult(false, Array.Empty<BlockDocument>(), DescribeException(ex));
+        }
+    }
+
+    // Imports a screen from its files: an existing one is replaced where it is, a new one is made
+    // in groupPath, which must exist. TIA Portal imports all of it or nothing.
+    public SimpleResult ImportHmiScreen(string hmiName, string groupPath, string screenName, string stem, IReadOnlyList<BlockDocument> documents)
+    {
+        EnsureConnected();
+        var software = GetHmiSoftware(hmiName);
+        var screens = FindHmiScreenByName(software.Screens, software.ScreenGroups, screenName) is { } existing
+            ? (existing.Parent as HmiScreenGroup)?.Screens ?? software.Screens
+            : ResolveHmiScreenGroup(software, groupPath)?.Screens;
+        if (screens == null) return new SimpleResult(false, $"Group '{groupPath}' not found in HMI '{hmiName}'.");
+
+        try
+        {
+            return WithScreenDirectory(directory =>
+            {
+                foreach (var document in documents)
+                    File.WriteAllText(Path.Combine(directory.FullName, document.FileName), document.Content, new UTF8Encoding(false));
+                return OpennessFeatures.ImportScreen(screens, directory, stem + ScreenDocuments.MainSuffix)
+                    ? new SimpleResult(true, null)
+                    : new SimpleResult(false, "TIA Portal did not import the screen, and gave no reason.");
+            });
+        }
+        catch (Exception ex) when (!IsLostProject(ex))
+        {
+            // "Error when calling method 'Import' ..." says nothing; what follows it does.
+            var error = Regex.Replace(Regex.Replace(DescribeException(ex), @"^Error when calling method [^\n]*\n\s*-?", ""), @"\s+", " ").Trim();
+            if (error.IndexOf("No HmiScreen entities found", StringComparison.OrdinalIgnoreCase) >= 0
+                && ScreenDocuments.FindSyntaxError(documents.First(d => d.FileName.EndsWith(ScreenDocuments.MainSuffix, StringComparison.OrdinalIgnoreCase)).Content) is { } syntax)
+                error += $" (The YAML is probably wrong at {syntax}.)";
+            if (error.IndexOf("value converter", StringComparison.OrdinalIgnoreCase) >= 0)
+                error += " (An entry below ValueConverters that nothing uses any more must be removed too.)";
+            return new SimpleResult(false, error);
+        }
+    }
+
+    private static T WithScreenDirectory<T>(Func<DirectoryInfo, T> action)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "TiaMcp", "hmi-screens", Guid.NewGuid().ToString("N")));
+        try
+        {
+            return action(directory);
+        }
+        finally
+        {
+            try { directory.Delete(true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    // The Openness type of each ObjectType in a screen export, by name; types it doesn't have
+    // (a group, a dynamization) are not in it. Null until first used.
+    private static Dictionary<string, HashSet<string>>? _hmiTypeProperties;
+
+    private static HashSet<string>? HmiTypeProperties(string objectType)
+    {
+        if (_hmiTypeProperties == null)
+        {
+            Type?[] types;
+            try { types = typeof(HmiScreen).Assembly.GetTypes(); }
+            catch (System.Reflection.ReflectionTypeLoadException ex) { types = ex.Types; }
+            _hmiTypeProperties = types.Where(t => t?.Namespace?.StartsWith("Siemens.Engineering.HmiUnified.UI", StringComparison.Ordinal) == true && t.IsClass)
+                .GroupBy(t => t!.Name).ToDictionary(g => g.Key, g => new HashSet<string>(g.SelectMany(t => t!.GetProperties()).Select(p => p.Name), StringComparer.Ordinal));
+        }
+        return _hmiTypeProperties.TryGetValue(objectType, out var properties) ? properties : null;
+    }
+
+    // What an import of this '.screen.hmi.yml' drops without a word: a property name TIA Portal
+    // doesn't know, as "item.Property".
+    public static IReadOnlyList<string> FindUnknownHmiProperties(string main) =>
+        ScreenDocuments.Properties(main).Where(p => HmiTypeProperties(p.ObjectType) is { } known && !known.Contains(p.Property))
+            .Select(p => $"{p.Object}.{p.Property}").Distinct().ToList();
+
+    // The tag references (see ScreenDocuments.Tags) that start with no HMI tag of this HMI: an
+    // import accepts those without a word.
+    public IReadOnlyList<string> FindUnknownHmiTags(string hmiName, IReadOnlyList<string> references)
+    {
+        EnsureConnected();
+        var tags = GetHmiSoftware(hmiName).Tags;
+        var known = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        bool Exists(string name) => known.TryGetValue(name, out var exists) ? exists : known[name] = tags.Find(name) != null;
+        return references.Where(r => !ScreenDocuments.TagCandidates(r).Any(Exists)).ToList();
+    }
+
     public HmiScreenResult ReadHmiScreen(string hmiName, string screenName, bool includeDefaults = false)
     {
         EnsureConnected();
@@ -260,24 +377,117 @@ public sealed partial class TiaConnection
 
         try
         {
-            var converter = NewScreenConverter();
-            Func<Type, string?, JsonObject?>? defaults = null;
-            if (!includeDefaults)
-            {
-                var needed = new List<(Type, string?)> { (typeof(HmiScreen), null) };
-                foreach (HmiScreenItemBase item in screen.ScreenItems)
-                    needed.Add((item.GetType(), (item as HmiContainerBase)?.ContainedType));
-                EnsureScreenDefaults(software, needed);
-                defaults = (type, containedType) => _screenDefaults.TryGetValue(DefaultsKey(software, type, containedType), out var d) ? d : null;
-            }
-
-            var json = converter.SerializeScreen(screen, defaults);
+            var json = SerializeScreen(software, screen, NewScreenConverter(), includeDefaults ? null : _screenDefaults);
             return new HmiScreenResult(true, json.ToJsonString(ScreenJsonOptions), null);
         }
         catch (Exception ex) when (!IsLostProject(ex))
         {
             return new HmiScreenResult(false, null, ex.Message);
         }
+    }
+
+    // defaultsCache: null to leave every value in.
+    private JsonObject SerializeScreen(HmiSoftware software, HmiScreen screen, HmiScreenConverter converter, Dictionary<string, JsonObject?>? defaultsCache)
+    {
+        if (defaultsCache == null) return converter.SerializeScreen(screen, null);
+        var needed = new List<(Type, string?)> { (typeof(HmiScreen), null) };
+        foreach (HmiScreenItemBase item in screen.ScreenItems)
+            needed.Add((item.GetType(), (item as HmiContainerBase)?.ContainedType));
+        EnsureScreenDefaults(software, needed, converter, defaultsCache);
+        return converter.SerializeScreen(screen, (type, containedType) => defaultsCache.TryGetValue(DefaultsKey(software, type, containedType), out var d) ? d : null);
+    }
+
+    // The screen as the files TIA Portal V21.1 exports, made from the object model (see
+    // ScreenYaml), for a TIA Portal without that export. notes: what the files lack.
+    public ExportResult BuildHmiScreenDocuments(string hmiName, string screenName, string stem, out IReadOnlyList<string> notes)
+    {
+        notes = Array.Empty<string>();
+        EnsureConnected();
+        var software = GetHmiSoftware(hmiName);
+        var screen = FindHmiScreenByName(software.Screens, software.ScreenGroups, screenName);
+        if (screen == null) return new ExportResult(false, Array.Empty<BlockDocument>(), $"Screen '{screenName}' not found in HMI '{hmiName}'.");
+
+        try
+        {
+            var result = BuildScreenYaml(software, screen, stem);
+            notes = result.Notes;
+            return new ExportResult(true, result.Files.Select(f => new BlockDocument(f.Name, f.Content)).ToList(), null);
+        }
+        catch (Exception ex) when (!IsLostProject(ex))
+        {
+            return new ExportResult(false, Array.Empty<BlockDocument>(), DescribeException(ex));
+        }
+    }
+
+    private HmiScreenConverter NewYamlConverter() => new(_project!.LanguageSettings.EditingLanguage, _project!.LanguageSettings.ActiveLanguages.ToList());
+
+    private ScreenYaml.Result BuildScreenYaml(HmiSoftware software, HmiScreen screen, string stem)
+    {
+        var settings = _project!.LanguageSettings;
+        var names = settings.ActiveLanguages.Select(l => l.Culture.Name).ToList();
+        var json = SerializeScreen(software, screen, NewYamlConverter(), _screenYamlDefaults);
+        var classified = new Dictionary<string, string?>(StringComparer.Ordinal);
+        ScreenJsonTypes.Annotate(json, names, (property, value) =>
+        {
+            // Function rights can't be listed through Openness: the property's name must tell.
+            if (value.Length > 0 && property.IndexOf("auth", StringComparison.OrdinalIgnoreCase) >= 0) return new JsonObject { [ScreenYaml.AuthorizationKey] = value };
+            if (!classified.TryGetValue(value, out var kind)) classified[value] = kind = ClassifyInterfaceValue(software, value);
+            return kind == null ? null : new JsonObject { [kind] = value };
+        });
+        return ScreenYaml.FromJson(json, stem, names, settings.ReferenceLanguage.Culture.Name);
+    }
+
+    // Writes a screen from TIA Portal V21.1's files through the object model, for a TIA Portal
+    // that can't import them. As an import does, this makes the screen what the files say; but only
+    // the differences with the screen as it is are written (see ScreenYaml.Changes). A screen that
+    // doesn't exist is created in groupPath once the files are known to be good.
+    // Messages: FAILED ... for what went wrong, WARNING ... for what Openness can't do.
+    public WriteHmiScreenResult WriteHmiScreenDocuments(string hmiName, string groupPath, string screenName, string stem, IReadOnlyList<BlockDocument> documents)
+    {
+        EnsureConnected();
+        WriteHmiScreenResult Failed(params string[] errors) => new(false, 0, 0, 0, errors.Select(e => $"FAILED {e}").ToList());
+        var software = GetHmiSoftware(hmiName);
+        var screen = FindHmiScreenByName(software.Screens, software.ScreenGroups, screenName);
+
+        JsonObject wanted;
+        try { wanted = ScreenYaml.ToJson(documents.Select(d => (d.FileName, d.Content)).ToList()); }
+        catch (FormatException ex) { return Failed($"{ex.Message}. Nothing was written."); }
+
+        var current = screen == null ? null : ScreenYaml.ToJson(BuildScreenYaml(software, screen, stem).Files.ToList());
+        var converter = NewYamlConverter();
+        (Type Type, string? ContainedType)? TypeOf(JsonObject node) =>
+            node[ScreenJson.TypeKey]?.ToString() is not { } typeName ? (typeof(HmiScreen), null)
+            : HmiScreenConverter.ResolveItemType(typeName) is { } type ? (type, node[ScreenJson.ContainedTypeKey]?.ToString())
+            : null;
+        var changes = ScreenYaml.Changes(wanted, current, node =>
+        {
+            // An existing screen's defaults were sampled to read it, just now.
+            return TypeOf(node) is { } t && _screenYamlDefaults.TryGetValue(DefaultsKey(software, t.Type, t.ContainedType), out var d) ? d : null;
+        });
+        if (changes.Errors.Count > 0) return Failed(changes.Errors.Concat(new[] { "Nothing was written." }).ToArray());
+
+        if (screen == null)
+        {
+            var created = CreateHmiScreen(hmiName, groupPath, screenName);
+            if (!created.Success) return Failed(created.Error!);
+            screen = FindHmiScreenByName(software.Screens, software.ScreenGroups, screenName)!;
+        }
+        var stats = converter.WriteScreen(screen, wanted, deleteMissing: true, patch: changes.Json);
+        var messages = stats.Messages.Concat(changes.Notes.Select(n => $"WARNING {n}")).ToList();
+        return new WriteHmiScreenResult(!messages.Any(m => m.StartsWith("FAILED", StringComparison.Ordinal)), stats.Created, stats.Updated, stats.Deleted, messages);
+    }
+
+    // Openness gives a faceplate property that refers to something as the bare name of it, not
+    // what kind of thing it is: ScreenYaml's key for that, or null for a plain string.
+    private static string? ClassifyInterfaceValue(HmiSoftware software, string value)
+    {
+        if (value.Length == 0) return null;
+        foreach (var candidate in ScreenDocuments.TagCandidates(value))
+        {
+            if (software.Tags.Find(candidate) is not { } tag) continue;
+            return candidate == value && tag.Members.Count > 0 ? ScreenYaml.StructureTagKey : ScreenYaml.TagKey;
+        }
+        return software.HmiTextLists.Find(value) != null ? ScreenYaml.TextListKey : null;
     }
 
     // baseJsonText: the screen as last read, still matching the project - only what differs from
@@ -320,7 +530,7 @@ public sealed partial class TiaConnection
             if (json[ScreenJson.ItemsKey] is JsonArray items)
                 foreach (var node in items)
                     if (node is JsonObject item && TypeOf(item) is { } t) needed.Add(t);
-            try { EnsureScreenDefaults(software, needed); } catch { /* no defaults: every difference counts */ }
+            try { EnsureScreenDefaults(software, needed, NewScreenConverter(), _screenDefaults); } catch { /* no defaults: every difference counts */ }
             defaultsOf = node => TypeOf(node) is { } t && _screenDefaults.TryGetValue(DefaultsKey(software, t.Type, t.ContainedType), out var d) ? d : null;
         }
 
@@ -350,12 +560,11 @@ public sealed partial class TiaConnection
     }
 
     // Samples defaults for every (type, ContainedType) not cached yet, in one go.
-    private void EnsureScreenDefaults(HmiSoftware software, IEnumerable<(Type Type, string? ContainedType)> needed)
+    private void EnsureScreenDefaults(HmiSoftware software, IEnumerable<(Type Type, string? ContainedType)> needed, HmiScreenConverter converter, Dictionary<string, JsonObject?> cache)
     {
-        var missing = needed.Distinct().Where(n => !_screenDefaults.ContainsKey(DefaultsKey(software, n.Type, n.ContainedType))).ToList();
+        var missing = needed.Distinct().Where(n => !cache.ContainsKey(DefaultsKey(software, n.Type, n.ContainedType))).ToList();
         if (missing.Count == 0) return;
 
-        var converter = NewScreenConverter();
         try
         {
             WithScratchScreen(software, scratch =>
@@ -366,13 +575,13 @@ public sealed partial class TiaConnection
                     var key = DefaultsKey(software, type, containedType);
                     try
                     {
-                        _screenDefaults[key] = type == typeof(HmiScreen)
+                        cache[key] = type == typeof(HmiScreen)
                             ? converter.SerializeScreenRaw(scratch)
                             : converter.SerializeItemRaw(HmiScreenConverter.CreateItem(scratch.ScreenItems, type, $"Default_{index++}", containedType));
                     }
                     catch
                     {
-                        _screenDefaults[key] = null;
+                        cache[key] = null;
                     }
                 }
                 return true;

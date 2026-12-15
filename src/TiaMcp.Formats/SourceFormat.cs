@@ -25,14 +25,21 @@ public static class SourceFormat
     // Tables, converted from the raw XML or the object model.
     public const string Csv = "csv";
 
-    // Object models without an Openness export, as JSON (WinCC Unified screens, see ScreenJson).
+    // WinCC Unified screens as TIA Portal V21.1 exports them: a '.screen.hmi.yml' with its text,
+    // font and script files, in a folder per screen (see ScreenDocuments, and ScreenYaml for V21).
+    public const string HmiYml = "hmi.yml";
+
+    // WinCC Unified screens, raw: JSON built from the Openness object model (see ScreenJson).
     public const string Json = "json";
 
     // The raw SimaticML export, as Openness writes and imports it (without DocumentInfo).
     public const string Xml = "xml";
 
-    public static readonly IReadOnlyList<string> All = new[] { S7dcl, GraphIL, Awl, Js, Vbs, Csv, Json, Xml };
+    public static readonly IReadOnlyList<string> All = new[] { S7dcl, GraphIL, Awl, Js, Vbs, Csv, HmiYml, Json, Xml };
 
     // The file extension of a format's main file.
-    public static string Extension(string format) => "." + format;
+    public static string Extension(string format) => format == HmiYml ? ScreenDocuments.MainSuffix : "." + format;
+
+    // Whether an item in this format has a folder of its own, named after it, for its files.
+    public static bool HasItemFolder(string format) => format == HmiYml;
 }

@@ -28,6 +28,23 @@ internal static class SourceTree
         return string.Join("/", segments);
     }
 
+    // Root-relative path of an item's main file in a format, in its ItemDir dir - or in the item's
+    // own folder there, for a format that has one (see SourceFormat.HasItemFolder).
+    public static string MainFile(string dir, string stem, string format) =>
+        $"{(SourceFormat.HasItemFolder(format) ? ItemFolder(dir, stem) : dir)}/{Sanitize(stem)}{SourceFormat.Extension(format)}";
+
+    public static string ItemFolder(string dir, string stem) => $"{dir}/{DirName(stem)}";
+
+    // The files on disk of a screen in its own folder (see ScreenDocuments), root-relative.
+    public static IReadOnlyList<string> ScreenFiles(string root, string dir, string stem)
+    {
+        var folder = ItemFolder(dir, stem);
+        return Directory.Exists(Path.Combine(root, folder))
+            ? Directory.GetFiles(Path.Combine(root, folder)).Select(Path.GetFileName).Where(f => ScreenDocuments.BelongsTo(f, Sanitize(stem)))
+                .OrderBy(f => f, StringComparer.Ordinal).Select(f => $"{folder}/{f}").ToList()
+            : new List<string>();
+    }
+
     public static string GroupDir(string deviceDir, string sectionName, string groupPath)
     {
         var segments = new List<string> { deviceDir, sectionName };

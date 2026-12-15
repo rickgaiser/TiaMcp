@@ -136,9 +136,13 @@ public sealed class TiaSession
         return result;
     }
 
-    public Task<SimpleResult> SaveProjectAsync()
+    public async Task<SimpleResult> SaveProjectAsync(bool saveAsNewVersion = false)
     {
-        return Change(() => _connection.SaveProject());
+        var result = await Change(() => _connection.SaveProject(saveAsNewVersion));
+        // A converted project has another file name: attach to that one from now on.
+        if (result.Success && saveAsNewVersion && !IsMultiuser)
+            Connected(await _sta.InvokeAsync(() => _connection.CurrentProject()));
+        return result;
     }
 
     public async Task<SimpleResult> CloseProjectAsync()
@@ -617,6 +621,40 @@ public sealed class TiaSession
     public Task<IReadOnlyList<string>> ListHmiScreenGroupsAsync(string hmiName)
     {
         return Read(() => _connection.ListHmiScreenGroups(hmiName));
+    }
+
+    public bool HasHmiScreenDocuments => TiaConnection.HasHmiScreenDocuments;
+
+    public Task<ExportResult> ExportHmiScreenAsync(string hmiName, string screenName, string stem)
+    {
+        return Read(() => _connection.ExportHmiScreen(hmiName, screenName, stem));
+    }
+
+    // The same files where TIA Portal has no such export, made from the object model. Notes: what
+    // they lack.
+    public Task<(ExportResult Result, IReadOnlyList<string> Notes)> BuildHmiScreenDocumentsAsync(string hmiName, string screenName, string stem)
+    {
+        return Read(() => (_connection.BuildHmiScreenDocuments(hmiName, screenName, stem, out var notes), notes));
+    }
+
+    public Task<WriteHmiScreenResult> WriteHmiScreenDocumentsAsync(string hmiName, string groupPath, string screenName, string stem, IReadOnlyList<BlockDocument> documents)
+    {
+        return Change(() => _connection.WriteHmiScreenDocuments(hmiName, groupPath, screenName, stem, documents));
+    }
+
+    public Task<SimpleResult> ImportHmiScreenAsync(string hmiName, string groupPath, string screenName, string stem, IReadOnlyList<BlockDocument> documents)
+    {
+        return Change(() => _connection.ImportHmiScreen(hmiName, groupPath, screenName, stem, documents));
+    }
+
+    public Task<IReadOnlyList<string>> FindUnknownHmiTagsAsync(string hmiName, IReadOnlyList<string> references)
+    {
+        return Read(() => _connection.FindUnknownHmiTags(hmiName, references));
+    }
+
+    public Task<IReadOnlyList<string>> FindUnknownHmiPropertiesAsync(string screenYaml)
+    {
+        return Read(() => TiaConnection.FindUnknownHmiProperties(screenYaml));
     }
 
     public Task<HmiScreenResult> ReadHmiScreenAsync(string hmiName, string screenName, bool includeDefaults = false)

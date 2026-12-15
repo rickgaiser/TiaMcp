@@ -138,4 +138,17 @@ public sealed class SourceTreeManifestTests : IDisposable
     {
         Assert.Equal(format, SourceTreeManifest.FormatOf(path));
     }
+
+    [Theory]
+    [InlineData("json", "json", true)]
+    [InlineData("hmi.yml,json", "json", false)]
+    [InlineData("hmi.yml,json", "hmi.yml", false)]
+    [InlineData("xml", "xml", false)]
+    public void AScreenReadAsJsonForWantOfAnotherFormat_IsOld(string formats, string format, bool old)
+    {
+        var item = new SourceTreeItem { Kind = "HMI screen", Name = "Main", Formats = formats.Split(',').ToList() };
+        Assert.False(item.IsOldScreenJson);
+        item.Files["HMI_1/Screens/Main." + format] = new SourceTreeFile { Format = format };
+        Assert.Equal(old, item.IsOldScreenJson);
+    }
 }
