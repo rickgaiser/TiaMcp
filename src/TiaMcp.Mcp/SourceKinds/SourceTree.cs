@@ -22,10 +22,28 @@ internal static class SourceTree
     // Root-relative, '/'-separated folder of an item: <device>/<section>/<group path>.
     public static string ItemDir(string device, string kind, string groupPath)
     {
-        var segments = new List<string> { DirName(device), SectionOf(kind) };
+        var segments = new List<string> { DirName(device) };
+        if (SectionOf(kind) is { Length: > 0 } section) segments.Add(section);
         if (!string.IsNullOrEmpty(groupPath))
             segments.AddRange(groupPath.Split('/').Select(DirName));
         return string.Join("/", segments);
+    }
+
+    // Root-relative path of an item's main file in a format, in its ItemDir dir - or in the item's
+    // own folder there, for a format that has one (see SourceFormat.HasItemFolder).
+    public static string MainFile(string dir, string stem, string format) =>
+        $"{(SourceFormat.HasItemFolder(format) ? ItemFolder(dir, stem) : dir)}/{Sanitize(stem)}{SourceFormat.Extension(format)}";
+
+    public static string ItemFolder(string dir, string stem) => $"{dir}/{DirName(stem)}";
+
+    // The files on disk of a screen in its own folder (see ScreenDocuments), root-relative.
+    public static IReadOnlyList<string> ScreenFiles(string root, string dir, string stem)
+    {
+        var folder = ItemFolder(dir, stem);
+        return Directory.Exists(Path.Combine(root, folder))
+            ? Directory.GetFiles(Path.Combine(root, folder)).Select(Path.GetFileName).Where(f => ScreenDocuments.BelongsTo(f, Sanitize(stem)))
+                .OrderBy(f => f, StringComparer.Ordinal).Select(f => $"{folder}/{f}").ToList()
+            : new List<string>();
     }
 
     public static string GroupDir(string deviceDir, string sectionName, string groupPath)
@@ -92,12 +110,12 @@ internal static class SourceTree
         }
     }
 
-    // '<root>/.base/<file path>': each file of an object-model format (json) as last read. Such a
-    // file is written property by property through Openness, which takes minutes for a large
-    // screen, so a write diffs the file against this copy and writes only what changed.
+    // '<root>/.base/<file path>': each file of an object-model format (json) and of the hardware
+    // configuration (yml) as last read. Such a file is written property by property through
+    // Openness, so a write diffs the file against this copy and writes only what changed.
     public const string BaseDirName = ".base";
 
-    public static bool KeepsBase(string path) => SourceTreeManifest.FormatOf(path) == SourceFormat.Json;
+    public static bool KeepsBase(string path) => SourceTreeManifest.FormatOf(path) is SourceFormat.Json or SourceFormat.Yml;
 
     public static string BasePath(string root, string path) => Path.Combine(root, BaseDirName, path);
 

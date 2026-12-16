@@ -67,6 +67,19 @@ public sealed partial class TiaConnection : IDisposable
         return result;
     }
 
+    // Running TIA Portal processes of another version than this server's Openness API: it can't
+    // see them (TiaPortal.GetProcesses lists its own version only). Null when there are none.
+    public static string? OtherVersionNote()
+    {
+        var others = OpennessAssemblyResolver.OtherVersionProcesses();
+        if (others.Count == 0) return null;
+        var selected = OpennessAssemblyResolver.Selected.PortalVersion;
+        var list = string.Join(", ", others.Select(o => $"PID {o.ProcessId} ({(o.PortalVersion == null ? "another version" : $"TIA Portal {o.PortalVersion}")})"));
+        return $"This server uses TIA Portal {selected} and can't see TIA Portal instances of another version: {list}. " +
+               $"To use one of those, set the environment variable {OpennessAssemblyResolver.VersionVariable} to its version (e.g. \"21\" or \"21.1\") in this MCP server's configuration and restart the server; " +
+               $"without it, the server picks the version of the running TIA Portal when it starts.";
+    }
+
     // The project or Multiuser local session (.alsXX) a TIA Portal process has open, as the
     // process reports it - also a project the GUI has open that Openness can't get at.
     private static string? OpenProjectPath(TiaPortalProcess proc)
@@ -88,7 +101,9 @@ public sealed partial class TiaConnection : IDisposable
         if (processes.Count == 0)
         {
             if (!startPortal)
-                return new ConnectResult(false, null, null, "No running TIA Portal instance found. Open TIA Portal first, or call tia_connect with startPortal=true and projectPath to start one.");
+                return new ConnectResult(false, null, null, OtherVersionNote() is { } otherVersion
+                    ? $"{otherVersion} Or call tia_connect with startPortal=true and projectPath to start TIA Portal {OpennessAssemblyResolver.Selected.PortalVersion}."
+                    : "No running TIA Portal instance found. Open TIA Portal first, or call tia_connect with startPortal=true and projectPath to start one.");
             if (string.IsNullOrWhiteSpace(projectPath))
                 return new ConnectResult(false, null, null, "startPortal needs projectPath: the project to open in the TIA Portal it starts.");
             return StartPortal(projectPath!);
@@ -172,20 +187,8 @@ public sealed partial class TiaConnection : IDisposable
             $"Started TIA Portal (process {started.Id}), but could not attach to it within 5 minutes{(lastError == null ? "" : $": {lastError.Message}")}. Call tia_connect again once it is up.");
     }
 
-    // TIA Portal V21's install folder, from the registry; the default folder when it isn't there.
-    private static string PortalInstallPath()
-    {
-        try
-        {
-            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Siemens\Automation\_InstalledSW\TIAP21\Global");
-            if (key?.GetValue("Path") is string path && Directory.Exists(path)) return path;
-        }
-        catch
-        {
-            // Fall through to the default.
-        }
-        return @"C:\Program Files\Siemens\Automation\Portal V21";
-    }
+    // The install folder of the TIA Portal whose Openness API this server uses.
+    private static string PortalInstallPath() => OpennessAssemblyResolver.Selected.InstallDir;
 
     // Attaches to exactly one, caller-chosen running instance - the only Attach() call this makes,
     // so this is also the only path that can ever pop the Openness "allow connection" dialog, and
@@ -281,7 +284,7 @@ public sealed partial class TiaConnection : IDisposable
             return new ConnectResult(false, null, null, $"Project file not found: {projectPath}");
         }
 
-        var isLocalSessionFile = Regex.IsMatch(fileInfo.Extension, @"^\.als\d+$", RegexOptions.IgnoreCase);
+        var isLocalSessionFile = Regex.IsMatch(fileInfo.Extension, @"^\.als\d+(_\d+)?$", RegexOptions.IgnoreCase);
         var sameOpenProject = existing?.Path != null &&
             string.Equals(existing.Path.FullName, fileInfo.FullName, StringComparison.OrdinalIgnoreCase);
         var sameOpenLocalSession = existingSession != null &&
@@ -342,7 +345,7 @@ public sealed partial class TiaConnection : IDisposable
         // <session>\\<session>.alsXX; Project.Path is <session>\\LS\\<project>.amcXX.
         var sessionDirectory = projectPath?.Directory?.Parent;
         if (projectPath == null || sessionDirectory == null ||
-            !Regex.IsMatch(projectPath.Extension, @"^\.amc\d+$", RegexOptions.IgnoreCase))
+            !Regex.IsMatch(projectPath.Extension, @"^\.amc\d+(_\d+)?$", RegexOptions.IgnoreCase))
         {
             return null;
         }
@@ -437,6 +440,7 @@ public sealed partial class TiaConnection : IDisposable
         _hmiTargetByName.Clear();
         _software.Clear();
         _screenDefaults.Clear();
+        _screenYamlDefaults.Clear();
         IndexSoftware("", project.Devices, project.DeviceGroups);
         LoadFailsafeImportFlag();
 
@@ -468,15 +472,45 @@ public sealed partial class TiaConnection : IDisposable
         }
     }
 
-    public SimpleResult SaveProject()
+    // The connected project as it is now: saving it as a new version renames the project file
+    // (.ap21 to .ap21_1). Not for a Multiuser local session, whose path is the .alsXX.
+    public ConnectResult CurrentProject()
     {
         EnsureConnected();
+        return new ConnectResult(true, _project!.Name, _project.Path?.FullName, null);
+    }
+
+    // saveAsNewVersion: convert the project to the running TIA Portal's version if saving needs
+    // that (V21.1+). Without it such a save is refused, and the message says so.
+    public SimpleResult SaveProject(bool saveAsNewVersion = false)
+    {
+        EnsureConnected();
+        var portal = OpennessAssemblyResolver.Selected.PortalVersion;
         try
         {
-            if (_localSession != null) _localSession.Save();
-            else if (_project is Project project) project.Save();
-            else return new SimpleResult(false, "Save is not supported for this project type.");
+            if (_localSession != null)
+            {
+                _localSession.Save();
+            }
+            else if (_project is Project project)
+            {
+                if (!saveAsNewVersion) project.Save();
+                else if (OpennessFeatures.CanSaveAsNewVersion) OpennessFeatures.SaveAsNewVersion(project);
+                else return new SimpleResult(false, $"saveAsNewVersion needs TIA Portal V21.1 or later; this server uses TIA Portal {portal}. Nothing was saved.");
+            }
+            else
+            {
+                return new SimpleResult(false, "Save is not supported for this project type.");
+            }
             return new SimpleResult(true, null);
+        }
+        catch (Exception ex) when (OpennessFeatures.IsProjectVersionException(ex))
+        {
+            var how = _localSession != null
+                ? "Openness can't do that for a Multiuser local session: save it once in the TIA Portal GUI."
+                : "Call save_project with saveAsNewVersion=true to convert and overwrite it, or save_project_as to save a converted copy elsewhere and keep the original.";
+            return new SimpleResult(false,
+                $"Nothing was saved: the project is from an older TIA Portal version, and saving it converts it to TIA Portal {portal} - older TIA Portal versions can't open it after that. {how} ({ex.Message})");
         }
         catch (Exception ex)
         {
@@ -1753,7 +1787,8 @@ public sealed partial class TiaConnection : IDisposable
         return $"TIA Portal stopped during the import (unsaved changes in the project are lost). Its crash report is under {DiagnosticsFolder}. Start TIA Portal again and call tia_connect.";
     }
 
-    private const string DiagnosticsFolder = @"C:\ProgramData\Siemens\Automation\Portal V21\Diagnostics";
+    private static string DiagnosticsFolder =>
+        $@"C:\ProgramData\Siemens\Automation\Portal {OpennessAssemblyResolver.Selected.PortalVersion}\Diagnostics";
 
     // GRAPH write, mirroring ReadGraphBlock's use of the separate PlcBlock.Export/
     // PlcBlockComposition.Import XML API (not ImportFromDocuments). Conservative by design -

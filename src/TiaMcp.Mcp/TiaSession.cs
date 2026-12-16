@@ -136,9 +136,13 @@ public sealed class TiaSession
         return result;
     }
 
-    public Task<SimpleResult> SaveProjectAsync()
+    public async Task<SimpleResult> SaveProjectAsync(bool saveAsNewVersion = false)
     {
-        return Change(() => _connection.SaveProject());
+        var result = await Change(() => _connection.SaveProject(saveAsNewVersion));
+        // A converted project has another file name: attach to that one from now on.
+        if (result.Success && saveAsNewVersion && !IsMultiuser)
+            Connected(await _sta.InvokeAsync(() => _connection.CurrentProject()));
+        return result;
     }
 
     public async Task<SimpleResult> CloseProjectAsync()
@@ -474,9 +478,9 @@ public sealed class TiaSession
         return Read(() => _connection.ListHmiClassicObjects(hmiName));
     }
 
-    public Task<IReadOnlyList<HmiClassicObjectXml>> ReadHmiClassicObjectsAsync(string hmiName, Func<string, string, string, bool>? include, ExportingItem? exporting = null)
+    public Task<IReadOnlyList<HmiClassicObjectXml>> ReadHmiClassicObjectsAsync(string hmiName, Func<string, string, string, bool>? include, ExportingItem? exporting = null, bool withDefaults = true)
     {
-        return Read(() => _connection.ReadHmiClassicObjects(hmiName, include, exporting));
+        return Read(() => _connection.ReadHmiClassicObjects(hmiName, include, exporting, withDefaults));
     }
 
     public Task<int> CountHmiClassicGraphicListsAsync(string hmiName)
@@ -599,6 +603,12 @@ public sealed class TiaSession
         return Change(() => _connection.DeleteHmiAlarm(hmiName, type, alarmName));
     }
 
+    public Task<bool> HasHardwareExportAsync() => Read(() => _connection.HasHardwareExport());
+
+    public Task<HardwareExport> ExportHardwareAsync() => Read(() => _connection.ExportHardware());
+
+    public Task<HardwareWriteResult> WriteHardwareAsync(IReadOnlyList<HardwareChange> changes, bool dryRun) => Change(() => _connection.WriteHardware(changes, dryRun));
+
     public Task<IReadOnlyList<HmiScreenSummary>> ListHmiScreensAsync(string hmiName)
     {
         return Read(() => _connection.ListHmiScreens(hmiName));
@@ -617,6 +627,40 @@ public sealed class TiaSession
     public Task<IReadOnlyList<string>> ListHmiScreenGroupsAsync(string hmiName)
     {
         return Read(() => _connection.ListHmiScreenGroups(hmiName));
+    }
+
+    public bool HasHmiScreenDocuments => TiaConnection.HasHmiScreenDocuments;
+
+    public Task<ExportResult> ExportHmiScreenAsync(string hmiName, string screenName, string stem)
+    {
+        return Read(() => _connection.ExportHmiScreen(hmiName, screenName, stem));
+    }
+
+    // The same files where TIA Portal has no such export, made from the object model. Notes: what
+    // they lack.
+    public Task<(ExportResult Result, IReadOnlyList<string> Notes)> BuildHmiScreenDocumentsAsync(string hmiName, string screenName, string stem)
+    {
+        return Read(() => (_connection.BuildHmiScreenDocuments(hmiName, screenName, stem, out var notes), notes));
+    }
+
+    public Task<WriteHmiScreenResult> WriteHmiScreenDocumentsAsync(string hmiName, string groupPath, string screenName, string stem, IReadOnlyList<BlockDocument> documents)
+    {
+        return Change(() => _connection.WriteHmiScreenDocuments(hmiName, groupPath, screenName, stem, documents));
+    }
+
+    public Task<SimpleResult> ImportHmiScreenAsync(string hmiName, string groupPath, string screenName, string stem, IReadOnlyList<BlockDocument> documents)
+    {
+        return Change(() => _connection.ImportHmiScreen(hmiName, groupPath, screenName, stem, documents));
+    }
+
+    public Task<IReadOnlyList<string>> FindUnknownHmiTagsAsync(string hmiName, IReadOnlyList<string> references)
+    {
+        return Read(() => _connection.FindUnknownHmiTags(hmiName, references));
+    }
+
+    public Task<IReadOnlyList<string>> FindUnknownHmiPropertiesAsync(string screenYaml)
+    {
+        return Read(() => TiaConnection.FindUnknownHmiProperties(screenYaml));
     }
 
     public Task<HmiScreenResult> ReadHmiScreenAsync(string hmiName, string screenName, bool includeDefaults = false)

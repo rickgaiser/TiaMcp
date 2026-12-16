@@ -138,4 +138,20 @@ public sealed class SourceTreeManifestTests : IDisposable
     {
         Assert.Equal(format, SourceTreeManifest.FormatOf(path));
     }
+
+    [Theory]
+    [InlineData("HMI screen", "json", "json", true)]
+    [InlineData("HMI screen", "hmi.yml,json", "json", false)]
+    [InlineData("HMI screen", "hmi.yml,json", "hmi.yml", false)]
+    [InlineData("HMI screen", "xml", "xml", true)]
+    [InlineData("HMI pop-up screen", "xml", "xml", true)]
+    [InlineData("HMI screen template", "hmi.yml,xml", "xml", false)]
+    [InlineData("HMI tag table", "xml", "xml", false)]
+    public void AScreenReadInItsRawFormatForWantOfAnother_IsOld(string kind, string formats, string format, bool old)
+    {
+        var item = new SourceTreeItem { Kind = kind, Name = "Main", Formats = formats.Split(',').ToList() };
+        Assert.False(item.IsOldScreenFormat);
+        item.Files["HMI_1/Screens/Main." + format] = new SourceTreeFile { Format = format };
+        Assert.Equal(old, item.IsOldScreenFormat);
+    }
 }

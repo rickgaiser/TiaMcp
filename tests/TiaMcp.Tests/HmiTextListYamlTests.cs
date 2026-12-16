@@ -220,7 +220,7 @@ public class HmiTextListYamlTests
     }
 
     [Theory]
-    [InlineData("key: |\n  block\n")]
+    [InlineData("key: >\n  block\n")]
     [InlineData("key: &a value\n")]
     [InlineData("key:\n- a: b\n")]
     [InlineData("key: 'not closed\n")]

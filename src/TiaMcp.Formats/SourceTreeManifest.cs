@@ -79,17 +79,24 @@ public sealed class SourceTreeManifest
     }
 
     // Files read_source_tree writes for information only and write_source_tree never imports:
-    // an instance DB's resolved interface and the STL networks of a mixed-language block.
+    // an instance DB's resolved interface, the STL networks of a mixed-language block, and the
+    // hardware configuration's names and skipped devices.
     public static bool IsReadOnlyCompanion(string path) =>
-        path.EndsWith(".interface.txt", StringComparison.OrdinalIgnoreCase)
+        IsHardwareCompanion(path)
+        || path.EndsWith(".interface.txt", StringComparison.OrdinalIgnoreCase)
         || Path.GetFileName(path).IndexOf(".stl-networks.", StringComparison.OrdinalIgnoreCase) >= 0;
+
+    private static bool IsHardwareCompanion(string path) =>
+        path.EndsWith(HardwareYaml.LockSuffix, StringComparison.OrdinalIgnoreCase) || path.EndsWith(HardwareYaml.SkippedSuffix, StringComparison.OrdinalIgnoreCase);
 
     // The SourceFormat a file belongs to: a .s7res and the read-only companions go with the .s7dcl.
     public static string FormatOf(string path)
     {
         var name = Path.GetFileName(path);
+        if (IsHardwareCompanion(name)) return SourceFormat.Yml;
         if (IsReadOnlyCompanion(name) || name.EndsWith(".s7res", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) return SourceFormat.S7dcl;
         if (name.EndsWith(SourceFormat.Extension(SourceFormat.GraphIL), StringComparison.OrdinalIgnoreCase)) return SourceFormat.GraphIL;
+        if (ScreenDocuments.IsScreenFile(name)) return SourceFormat.HmiYml;
         return Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
     }
 
@@ -159,6 +166,13 @@ public sealed class SourceTreeItem
     [JsonIgnore]
     public IEnumerable<KeyValuePair<string, SourceTreeFile>> WritableFiles =>
         Files.Where(f => !SourceTreeManifest.IsReadOnlyCompanion(f.Key));
+
+    // A screen read as JSON (Unified) or XML (classic) by a version that had no other format for it,
+    // rather than because someone asked for the raw format: its next read gives the YAML files instead.
+    [JsonIgnore]
+    public bool IsOldScreenFormat =>
+        Kind is "HMI screen" or "HMI screen template" or "HMI pop-up screen"
+        && WritableFiles.Any() && WritableFiles.All(f => f.Value.Format is SourceFormat.Json or SourceFormat.Xml) && !Formats.Contains(SourceFormat.HmiYml);
 }
 
 // The Multiuser mark state of an item, over the markable objects it is made of: one for a block,
