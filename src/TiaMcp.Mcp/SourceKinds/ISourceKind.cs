@@ -3,8 +3,9 @@ using TiaMcp.Openness;
 namespace TiaMcp.Mcp;
 
 // The software an item lives in. A kind name can exist in more than one (classic and Unified
-// HMIs both have "HMI tag table"), so a handler is looked up by family and name.
-internal enum DeviceFamily { Plc, HmiUnified, HmiClassic }
+// HMIs both have "HMI tag table"), so a handler is looked up by family and name. Project: no
+// software, but what the project has one of (see HardwareKind).
+internal enum DeviceFamily { Plc, HmiUnified, HmiClassic, Project }
 
 /// <summary>
 /// Everything the source tree knows about one kind of item (see DESIGN.md): where its files go,
@@ -16,7 +17,8 @@ internal interface ISourceKind
     // The kind as item lines show it ("tag table 'Group/Name'") - also the manifest's Kind.
     string Name { get; }
 
-    // The folder below the device folder, as TIA Portal names that part of the project tree.
+    // The folder below the device folder, as TIA Portal names that part of the project tree; empty
+    // for a kind whose files are in the device folder itself.
     string Section { get; }
 
     DeviceFamily Family { get; }

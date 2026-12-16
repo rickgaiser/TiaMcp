@@ -29,13 +29,17 @@ public static class SourceFormat
     // font and script files, in a folder per screen (see ScreenDocuments, and ScreenYaml for V21).
     public const string HmiYml = "hmi.yml";
 
+    // The hardware configuration as TIA Portal V21.1 exports it: a '.yml' with its '.tia.lock.json'
+    // (see HardwareYaml).
+    public const string Yml = "yml";
+
     // WinCC Unified screens, raw: JSON built from the Openness object model (see ScreenJson).
     public const string Json = "json";
 
     // The raw SimaticML export, as Openness writes and imports it (without DocumentInfo).
     public const string Xml = "xml";
 
-    public static readonly IReadOnlyList<string> All = new[] { S7dcl, GraphIL, Awl, Js, Vbs, Csv, HmiYml, Json, Xml };
+    public static readonly IReadOnlyList<string> All = new[] { S7dcl, GraphIL, Awl, Js, Vbs, Csv, HmiYml, Yml, Json, Xml };
 
     // The file extension of a format's main file.
     public static string Extension(string format) => format == HmiYml ? ScreenDocuments.MainSuffix : "." + format;

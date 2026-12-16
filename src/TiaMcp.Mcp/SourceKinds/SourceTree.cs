@@ -22,7 +22,8 @@ internal static class SourceTree
     // Root-relative, '/'-separated folder of an item: <device>/<section>/<group path>.
     public static string ItemDir(string device, string kind, string groupPath)
     {
-        var segments = new List<string> { DirName(device), SectionOf(kind) };
+        var segments = new List<string> { DirName(device) };
+        if (SectionOf(kind) is { Length: > 0 } section) segments.Add(section);
         if (!string.IsNullOrEmpty(groupPath))
             segments.AddRange(groupPath.Split('/').Select(DirName));
         return string.Join("/", segments);
@@ -109,12 +110,12 @@ internal static class SourceTree
         }
     }
 
-    // '<root>/.base/<file path>': each file of an object-model format (json) as last read. Such a
-    // file is written property by property through Openness, which takes minutes for a large
-    // screen, so a write diffs the file against this copy and writes only what changed.
+    // '<root>/.base/<file path>': each file of an object-model format (json) and of the hardware
+    // configuration (yml) as last read. Such a file is written property by property through
+    // Openness, so a write diffs the file against this copy and writes only what changed.
     public const string BaseDirName = ".base";
 
-    public static bool KeepsBase(string path) => SourceTreeManifest.FormatOf(path) == SourceFormat.Json;
+    public static bool KeepsBase(string path) => SourceTreeManifest.FormatOf(path) is SourceFormat.Json or SourceFormat.Yml;
 
     public static string BasePath(string root, string path) => Path.Combine(root, BaseDirName, path);
 

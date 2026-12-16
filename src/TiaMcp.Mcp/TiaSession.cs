@@ -603,6 +603,12 @@ public sealed class TiaSession
         return Change(() => _connection.DeleteHmiAlarm(hmiName, type, alarmName));
     }
 
+    public Task<bool> HasHardwareExportAsync() => Read(() => _connection.HasHardwareExport());
+
+    public Task<HardwareExport> ExportHardwareAsync() => Read(() => _connection.ExportHardware());
+
+    public Task<HardwareWriteResult> WriteHardwareAsync(IReadOnlyList<HardwareChange> changes, bool dryRun) => Change(() => _connection.WriteHardware(changes, dryRun));
+
     public Task<IReadOnlyList<HmiScreenSummary>> ListHmiScreensAsync(string hmiName)
     {
         return Read(() => _connection.ListHmiScreens(hmiName));

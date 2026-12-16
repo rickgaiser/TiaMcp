@@ -81,7 +81,8 @@ Runs on TIA Portal V21 and V21.1 (see README, TIA Portal version). For object ty
 
 | Object | List | Create | Read | Update | Rename | Delete | Notes |
 |---|---|---|---|---|---|---|---|
-| Device + device group | ⚠️ | ❌ | ❌ | ❌ | ❌ | ❌ | `list_project` lists PLC and WinCC Unified software only (Classic WinCC panels not supported). Openness: create, delete |
+| Hardware configuration (TIA Portal V21.1+) | ✅ | — | ⚠️ | ⚠️ | — | — | `Hardware.yml`, one file per project with the devices, modules, subnets and IO systems below. Read: without the devices TIA Portal's export doesn't support. Update: parameters, IP addresses, PROFINET names and I/O addresses |
+| Device + device group | ⚠️ | ❌ | ❌ | ❌ | ❌ | ❌ | `list_project` lists the PLC and HMI software. Openness: create, delete |
 | Device item (module) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | Openness: create (plug), delete; attributes via properties |
 | Subnet / IO system | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | Openness: create, delete, connect nodes |
 | Sync domain / MRP domain | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | Openness: create, delete |

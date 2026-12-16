@@ -33,6 +33,7 @@ Special features that make TiaMcp fast for LLM's and human-readable friendly:
 | Screen, screen template, pop-up screen (classic WinCC: Comfort/Advanced/RT Advanced) | `.screen.hmi.yml` with its text and font files, in the style of the Unified screens (converted from the Openness XML). Raw: `.xml` | Yes | Yes |
 | Tag table, text list (classic WinCC) | `.xml`, native Openness XML | Yes | Yes |
 | VB script (classic WinCC) | `.vbs` (the code, from the XML export), or `.xml` | Yes | Yes (new scripts from `.xml`) |
+| Hardware configuration (whole project; TIA Portal V21.1 and later) | `Hardware.yml` + read-only `.tia.lock.json` (TIA Portal's names) and `.skipped.txt` (devices the export leaves out): native Openness export | Yes | Values only |
 | Raw export of any block, UDT, PLC tag table or watch table, next to or instead of the formats above | `.xml`, SimaticML as Openness exports it | Yes | Yes |
 | Fail-safe (F-) block, F-DB | `.s7dcl` / `.s7res` (readable view) + `.xml` | Yes | Through `.xml` (safety login needed) |
 
@@ -295,6 +296,23 @@ A new `.graph.il` file in the source tree is created by cloning an existing GRAP
 
 TIA Portal doesn't import F-blocks from `.s7dcl`, so an F-block is read with its `.xml` next to the `.s7dcl` and written from the `.xml` (a `.s7dcl` edit is refused). Log on to the safety program in TIA Portal first. Every F-block write compiles the PLC and reports the result. A failed F import leaves orphaned cross-references in the project that only closing it without saving removes; until then further block writes are refused (`tia_connect releaseFailedImportBlock=true` lifts this after a save). A new F-block can be created from its `.s7dcl`.
 
+## Hardware configuration
+
+TIA Portal V21.1 exports the hardware configuration as one YAML file: devices, modules, interfaces, ports, I/O addresses, parameters, subnets and IO systems. A full read puts it in `Devices & networks/Hardware.yml`; read only that with `items: ["hardware configuration"]`. It isn't there on V21.
+
+`write_source_tree` sets the values that were edited, all of them or, when one fails, none:
+
+| Change | Where in the file |
+|---|---|
+| Parameter | A line below `Parameters:` |
+| IP address and subnet mask | `Address: '192.168.0.1/24'` |
+| PROFINET device name | `ProfinetDeviceName` in a `- Type: 'Profinet'` entry below `Addresses:`. Without that entry, TIA Portal generates the name |
+| I/O address | `InputAddress`, `OutputAddress`. PLC tags don't move along: change their addresses too |
+
+Adding, removing and renaming devices and modules, their type and slot, and network connections are refused: do those in TIA Portal. TIA Portal does have an import for this file, but only into an empty project. Compile the hardware in TIA Portal after a write: TIA Portal takes some wrong values through Openness without an error, such as a PROFINET device number that is used twice. The `compile` tool compiles software only.
+
+TIA Portal leaves out every device with a module its export doesn't support, as a whole. In V21.1 that goes for S7-1200 up to firmware V4, F-, R/H- and HF-CPUs, communication and technology modules of the S7-1500, HMI panels, PC stations, SCALANCE, SINAMICS (other than by GSD file) and ET 200S, pro, AL and eco. `read_source_tree` says how many; `Hardware.skipped.txt` lists them with the modules that cause it.
+
 ## Source tree
 
 `read_source_tree` exports PLC blocks, tag tables, UDTs, alarm text lists, watch tables and the force table, WinCC Unified HMI tag tables, text lists, screens, global script modules and alarms, and classic WinCC screens, screen templates, pop-up screens, tag tables, VB scripts and text lists to disk, in folders mirroring the TIA Portal project tree — the whole project, or only the items, groups or sections (`Screens`, `HMI tags`) you name:
@@ -334,10 +352,14 @@ TIA Portal doesn't import F-blocks from `.s7dcl`, so an F-block is read with its
       Popup/Popup.screen.hmi.yml, ...
     Text lists/
       States.csv/xml                              (Unified/classic)
+  Devices & networks/                             (TIA Portal V21.1 and later)
+    Hardware.yml
+    Hardware.tia.lock.json                        (read-only)
+    Hardware.skipped.txt                          (read-only)
   _export_summary.txt
   _manifest.json
   _progress.log                                   (what the last read or write did, live)
-  .base/                                          (.json screens as last read)
+  .base/                                          (.json screens and Hardware.yml as last read)
 ```
 
 Each PLC and HMI is named as TIA Portal's project tree shows it: a PLC by its CPU (the S7 station above it isn't shown), an HMI on a PC station or panel by that station (`PC_1`, not its `HMI_RT_1`). A station holding more than one software (an HMI and a software PLC) keeps the software names. These names are the folders and the `=== ... ===` headers; every tool also accepts the software's own name. A tree read by an older TiaMcp has its folders moved to the new names on the next read or write. `project_status` lists both names per software.
@@ -376,7 +398,7 @@ AGPL-3.0 (see [LICENSE](LICENSE)). Contributions require signing the [CLA](CLA.m
 
 ## Not (yet) supported
 
-- Hardware config.
+- Hardware configuration on TIA Portal V21; on V21.1, adding and removing devices and modules (see [Hardware configuration](#hardware-configuration)).
 - Explicit block numbering (manual vs. automatic, specific number).
 
 ## Known limitations

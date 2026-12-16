@@ -28,6 +28,16 @@ public delegate void ExportingItem(int index, int count, string groupPath, strin
 // retried (an F-block write: its compile result and cross-reference check).
 public sealed record ImportResult(bool Success, IReadOnlyList<string> Messages, bool ShowMessages = false);
 
+// The hardware configuration as TIA Portal exports it (see HardwareYaml): the YAML, the file with
+// TIA Portal's names, and the devices of the project's DeviceCount the export leaves out.
+public sealed record HardwareExport(string Yaml, string Lock, int DeviceCount, IReadOnlyList<HardwareSkippedDevice> Skipped, string? Error)
+{
+    public static HardwareExport Failed(string error) => new("", "", 0, Array.Empty<HardwareSkippedDevice>(), error);
+}
+
+// Failed: a line per value that couldn't be set; then none is.
+public sealed record HardwareWriteResult(bool Success, IReadOnlyList<string> Failed);
+
 public sealed record CompileResult(string State, int ErrorCount, int WarningCount, IReadOnlyList<string> Messages);
 
 public sealed record ConnectResult(bool Success, string? ProjectName, string? ProjectPath, string? Error);

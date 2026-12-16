@@ -1,5 +1,8 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Siemens.Engineering;
@@ -66,6 +69,34 @@ internal static class OpennessFeatures
 
     private static (MethodInfo Export, MethodInfo Import) ScreenDocumentsApi =>
         _screenDocuments.Value ?? throw new NotSupportedException("This Openness API has no export and import for WinCC Unified screens.");
+
+    // V21.1: the project service HwdProvider, with ExportAsDocuments(DirectoryInfo, string).
+    private static readonly Lazy<(MethodInfo GetService, MethodInfo Export)?> _hardwareExport = new(() =>
+    {
+        var provider = typeof(Project).Assembly.GetType("Siemens.Engineering.HW.Features.HwdProvider");
+        var export = provider?.GetMethod("ExportAsDocuments", new[] { typeof(DirectoryInfo), typeof(string) });
+        var getService = typeof(IEngineeringServiceProvider).GetMethod("GetService");
+        return export == null || getService == null ? null : (getService.MakeGenericMethod(provider!), export);
+    });
+
+    /// <summary>Whether the project's hardware configuration can be exported as YAML (V21.1+).</summary>
+    public static bool HasHardwareExport(ProjectBase project) =>
+        _hardwareExport.Value is { } api && Invoke(api.GetService, project) != null;
+
+    /// <summary>
+    /// Exports the project's hardware configuration into directory, as files that start with stem
+    /// (see HardwareYaml). Returns the result's state (Success, PartialSuccess, Failure) and messages.
+    /// Only call when <see cref="HasHardwareExport"/>.
+    /// </summary>
+    public static (string State, IReadOnlyList<string> Messages) ExportHardware(ProjectBase project, DirectoryInfo directory, string stem)
+    {
+        var provider = _hardwareExport.Value is { } api ? Invoke(api.GetService, project) : null;
+        if (provider == null) throw new NotSupportedException("This Openness API has no hardware configuration export.");
+        var result = Invoke(_hardwareExport.Value!.Value.Export, provider, directory, stem)!;
+        var messages = ((IEnumerable?)result.GetType().GetProperty("Messages")?.GetValue(result))?.Cast<object>()
+            .Select(m => m.GetType().GetProperty("Message")?.GetValue(m)?.ToString() ?? "").ToList() ?? new List<string>();
+        return (result.GetType().GetProperty("State")?.GetValue(result)?.ToString() ?? "", messages);
+    }
 
     // Throws what the method throws, not the wrapper reflection puts around it.
     private static object? Invoke(MethodInfo method, object target, params object[] arguments)

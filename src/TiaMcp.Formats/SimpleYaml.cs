@@ -78,7 +78,9 @@ public static class SimpleYaml
 
     private static readonly Regex BlockStart = new(@"^(?:- |.*: )\|(?<indent>[1-9])?(?<chomp>[-+])?$");
 
-    public static Document Parse(string text)
+    // mapsInSequences: also read "- key: value" items, as in the hardware export (see HardwareYaml).
+    // Emit doesn't write those.
+    public static Document Parse(string text, bool mapsInSequences = false)
     {
         if (text.Length > 0 && text[0] == '﻿') text = text.Substring(1);
         var newLine = text.Contains("\r\n") ? "\r\n" : "\n";
@@ -113,7 +115,7 @@ public static class SimpleYaml
         {
             if (lines[0].Indent != 0) throw new FormatException($"line {lines[0].Number}: the document must start at column 1");
             if (IsSeqItem(lines[0].Text)) throw new FormatException($"line {lines[0].Number}: a sequence at the top level is not supported");
-            root = ParseMap(lines, ref pos, 0);
+            root = ParseMap(lines, ref pos, 0, mapsInSequences);
             if (pos < lines.Count) throw new FormatException($"line {lines[pos].Number}: unexpected indentation");
         }
         return new Document(header.ToString(), root, newLine);
@@ -146,7 +148,7 @@ public static class SimpleYaml
 
     private static bool IsSeqItem(string text) => text == "-" || text.StartsWith("- ");
 
-    private static YMap ParseMap(List<Line> lines, ref int pos, int indent)
+    private static YMap ParseMap(List<Line> lines, ref int pos, int indent, bool maps)
     {
         var map = new YMap();
         while (pos < lines.Count && lines[pos].Indent == indent && !IsSeqItem(lines[pos].Text))
@@ -165,12 +167,12 @@ public static class SimpleYaml
             }
             else if (pos < lines.Count && lines[pos].Indent > indent)
             {
-                value = IsSeqItem(lines[pos].Text) ? ParseSeq(lines, ref pos, lines[pos].Indent) : ParseMap(lines, ref pos, lines[pos].Indent);
+                value = IsSeqItem(lines[pos].Text) ? ParseSeq(lines, ref pos, lines[pos].Indent, maps) : ParseMap(lines, ref pos, lines[pos].Indent, maps);
             }
             else if (pos < lines.Count && lines[pos].Indent == indent && IsSeqItem(lines[pos].Text))
             {
                 // "key:" with its items at the key's own indentation, as TIA Portal writes them.
-                value = ParseSeq(lines, ref pos, indent);
+                value = ParseSeq(lines, ref pos, indent, maps);
             }
             else
             {
@@ -183,7 +185,7 @@ public static class SimpleYaml
         return map;
     }
 
-    private static YSeq ParseSeq(List<Line> lines, ref int pos, int indent)
+    private static YSeq ParseSeq(List<Line> lines, ref int pos, int indent, bool maps)
     {
         var seq = new YSeq();
         while (pos < lines.Count && lines[pos].Indent == indent && IsSeqItem(lines[pos].Text))
@@ -194,7 +196,16 @@ public static class SimpleYaml
             if (line.Block != null) { seq.Items.Add(new YScalar(line.Block, '|')); continue; }
             if (rest.Length == 0) throw new FormatException($"line {line.Number}: a nested block in a sequence is not supported");
             if (rest[0] != '\'' && rest[0] != '"' && (rest.Contains(": ") || rest.EndsWith(":")))
+            {
+                // Its first key stands on the line of the '-', two columns on.
+                if (maps)
+                {
+                    lines[--pos] = new Line(line.Number, indent + 2, rest);
+                    seq.Items.Add(ParseMap(lines, ref pos, indent + 2, maps));
+                    continue;
+                }
                 throw new FormatException($"line {line.Number}: a mapping in a sequence is not supported");
+            }
             seq.Items.Add(ParseScalar(rest, line.Number));
         }
         return seq;

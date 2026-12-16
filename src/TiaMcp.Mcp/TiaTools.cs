@@ -687,7 +687,7 @@ Confirm with the user first: in the PLC a renumbered block is a different block.
     });
 
     [McpServerTool(Name = "list_project")]
-    [Description(@"List what the connected project has, per PLC and HMI software ('=== name ===' - the plcName/hmiName other tools take): blocks with their language, number and numbering mode (""block 'Group/Name' [SCL] FB44 auto"": 'auto' numbered automatically, 'fixed' a fixed number), INCONSISTENT: needs compile_plc, e.g. before a GRAPH or STL block can be read), UDTs, tag tables, empty tag table groups, alarm text lists, watch tables (with empty groups) and the force table; for WinCC Unified the HMI tag tables, text lists, screens, global script modules and alarm files, for classic WinCC the tag tables, text lists, VB scripts, screen templates, pop-up screens and screens. Fast: names only, no source - read_source_tree reads the source. Each item line ends with the formats it can be read in, its own first, e.g. ""tag table 'Tags' [csv, xml]"" (""xml"" is the raw Openness export). Item lines are in _export_summary.txt's format and can be passed to read_source_tree's items as they are.
+    [Description(@"List what the connected project has, per PLC and HMI software ('=== name ===' - the plcName/hmiName other tools take): blocks with their language, number and numbering mode (""block 'Group/Name' [SCL] FB44 auto"": 'auto' numbered automatically, 'fixed' a fixed number), INCONSISTENT: needs compile_plc, e.g. before a GRAPH or STL block can be read), UDTs, tag tables, empty tag table groups, alarm text lists, watch tables (with empty groups) and the force table; for WinCC Unified the HMI tag tables, text lists, screens, global script modules and alarm files, for classic WinCC the tag tables, text lists, VB scripts, screen templates, pop-up screens and screens; on TIA Portal V21.1 and later also the project's hardware configuration. Fast: names only, no source - read_source_tree reads the source. Each item line ends with the formats it can be read in, its own first, e.g. ""tag table 'Tags' [csv, xml]"" (""xml"" is the raw Openness export). Item lines are in _export_summary.txt's format and can be passed to read_source_tree's items as they are.
 
 Without filter or deviceName, a project of more than 200 items only gets counts per software back; pass targetDirectory to write the full list to '<targetDirectory>/_project_list.txt'.")]
     public Task<string> ListProject(
@@ -720,7 +720,8 @@ Without filter or deviceName, a project of more than 200 items only gets counts 
 
             var found = kinds.Sum(k => k.Entries.Count);
             total += found;
-            counts.AppendLine($"{device}{(family == DeviceFamily.Plc ? "" : family == DeviceFamily.HmiClassic ? " (HMI, classic WinCC)" : " (HMI)")}: " +
+            if (family == DeviceFamily.Project && found > 0) counts.AppendLine($"{device}: {string.Join(", ", kinds.Select(k => k.Kind.Name))}");
+            else if (family != DeviceFamily.Project) counts.AppendLine($"{device}{(family == DeviceFamily.Plc ? "" : family == DeviceFamily.HmiClassic ? " (HMI, classic WinCC)" : " (HMI)")}: " +
                               string.Join(", ", kinds.Where(k => k.Kind.FixedName == null).Select(k => CountLine(k.Kind, k.Entries))));
             if (found == 0 && filter != null) continue;
 
@@ -729,7 +730,7 @@ Without filter or deviceName, a project of more than 200 items only gets counts 
             list.AppendLine();
         }
 
-        if (devices.Count == 0) return deviceName == null ? "No PLC or HMI software found." : $"No PLC or HMI software named '{deviceName}'.";
+        if (devices.Count == 0) return NoDevices(deviceName);
 
         string? listPath = null;
         if (!string.IsNullOrEmpty(targetDirectory))
@@ -745,6 +746,11 @@ Without filter or deviceName, a project of more than 200 items only gets counts 
             : "Pass filter or deviceName to list items, or targetDirectory to write the full list to a file.");
     });
 
+    private static string NoDevices(string? deviceName) =>
+        deviceName == null ? "No PLC or HMI software found."
+        : string.Equals(deviceName, HardwareKind.DeviceName, StringComparison.OrdinalIgnoreCase) ? $"'{deviceName}' can't be read: {HardwareKind.NeedsV21_1}."
+        : $"No PLC or HMI software named '{deviceName}'.";
+
     private static string CountLine(ISourceKind kind, List<ListedEntry> entries)
     {
         var inconsistent = entries.Count(e => e.Inconsistent);
@@ -752,18 +758,22 @@ Without filter or deviceName, a project of more than 200 items only gets counts 
     }
 
     private static string Header(DeviceFamily family, string device) =>
-        family == DeviceFamily.Plc ? $"=== {device} ===" : $"=== {device} (HMI) ===";
+        family is DeviceFamily.Plc or DeviceFamily.Project ? $"=== {device} ===" : $"=== {device} (HMI) ===";
 
     // Every PLC and HMI software of the project, or only deviceName's (by either of its names), with
-    // its family - named as TIA Portal's project tree shows it (see ProjectSoftware).
+    // its family - named as TIA Portal's project tree shows it (see ProjectSoftware). Last the
+    // project's own "device", when TIA Portal can export the hardware configuration.
     private async Task<List<(DeviceFamily Family, string Name)>> Devices(string? deviceName)
     {
         bool IsSelected(ProjectSoftware s) => deviceName == null
             || string.Equals(s.Name, deviceName, StringComparison.OrdinalIgnoreCase) || string.Equals(s.SoftwareName, deviceName, StringComparison.OrdinalIgnoreCase);
-        return (await _session.ListSoftwareAsync()).Where(IsSelected)
+        var devices = (await _session.ListSoftwareAsync()).Where(IsSelected)
             .OrderBy(s => s.Kind)
             .Select(s => (s.Kind switch { SoftwareKind.Plc => DeviceFamily.Plc, SoftwareKind.HmiUnified => DeviceFamily.HmiUnified, _ => DeviceFamily.HmiClassic }, s.Name))
             .ToList();
+        if ((deviceName == null || string.Equals(deviceName, HardwareKind.DeviceName, StringComparison.OrdinalIgnoreCase)) && await _session.HasHardwareExportAsync())
+            devices.Add((DeviceFamily.Project, HardwareKind.DeviceName));
+        return devices;
     }
 
     // Multiuser: the mark state of the given items, as TIA Portal has it now - an Openness call per
@@ -809,7 +819,7 @@ Without filter or deviceName, a project of more than 200 items only gets counts 
     }
 
     [McpServerTool(Name = "read_source_tree")]
-    [Description(@"Export project source to disk, into folders that mirror the TIA Portal project tree: <targetDirectory>/<PLC>/Program blocks/<group path>/..., .../PLC tags/..., .../PLC data types/..., .../PLC alarm text lists/<list>.csv and .../Watch and force tables/<group path>/<table>.csv; <targetDirectory>/<HMI>/HMI tags/..., .../Text lists/<list>.csv (WinCC Unified), .../Screens/<group path>/<screen>/<screen>.screen.hmi.yml with its text, font and script files (WinCC Unified; raw on request: .../Screens/<group path>/<screen>.json), .../Scripts/<module>.js (global modules; read-only) and .../HMI alarms/ (DiscreteAlarms.csv, AnalogAlarms.csv, AlarmClasses.csv - fixed files, alarms have no groups in Openness); for a classic WinCC HMI .../Screens/, Screen templates/, Pop-up screens/ (each with their folders; a folder per screen with the same kind of .screen.hmi.yml files, .xml on request), HMI tags/ and Text lists/ as native Openness XML, and .../VB scripts/<folder path>/<script>.vbs (the code; .xml on request). Classic graphic lists are skipped (exporting one crashes TIA Portal V21). <PLC> and <HMI> are the names TIA Portal's project tree shows (an HMI on a PC station by the station's name; project_status lists them), as in the '=== name ===' headers; tools also take the software's own name. Read the files with your file tools; edit them and call write_source_tree to write the changes back.
+    [Description(@"Export project source to disk, into folders that mirror the TIA Portal project tree: <targetDirectory>/<PLC>/Program blocks/<group path>/..., .../PLC tags/..., .../PLC data types/..., .../PLC alarm text lists/<list>.csv and .../Watch and force tables/<group path>/<table>.csv; <targetDirectory>/<HMI>/HMI tags/..., .../Text lists/<list>.csv (WinCC Unified), .../Screens/<group path>/<screen>/<screen>.screen.hmi.yml with its text, font and script files (WinCC Unified; raw on request: .../Screens/<group path>/<screen>.json), .../Scripts/<module>.js (global modules; read-only) and .../HMI alarms/ (DiscreteAlarms.csv, AnalogAlarms.csv, AlarmClasses.csv - fixed files, alarms have no groups in Openness); for a classic WinCC HMI .../Screens/, Screen templates/, Pop-up screens/ (each with their folders; a folder per screen with the same kind of .screen.hmi.yml files, .xml on request), HMI tags/ and Text lists/ as native Openness XML, and .../VB scripts/<folder path>/<script>.vbs (the code; .xml on request). Classic graphic lists are skipped (exporting one crashes TIA Portal V21). On TIA Portal V21.1 and later, 'Devices & networks/Hardware.yml' is the project's hardware configuration (devices, modules, IP and I/O addresses, parameters, subnets, IO systems; pass 'hardware configuration' as item to read only that), without the devices TIA Portal's export doesn't support, which Hardware.skipped.txt lists. <PLC> and <HMI> are the names TIA Portal's project tree shows (an HMI on a PC station by the station's name; project_status lists them), as in the '=== name ===' headers; tools also take the software's own name. Read the files with your file tools; edit them and call write_source_tree to write the changes back.
 
 Pass items to read only part of the project (much faster than a full read): e.g. one block to look at or refresh, a group, or a section such as 'Screens' or 'HMI tags'. A read overwrites the selected items' files, including unsaved edits to them. An item that no longer exists in the project (deleted or renamed in TIA Portal) has its files deleted.
 
@@ -822,7 +832,7 @@ In a Multiuser local session the read also checks each item's mark state (about 
     public Task<string> ReadSourceTree(
         [Description("Root directory of the source tree. Created if it doesn't exist; keep using the same one for the project.")] string targetDirectory,
         [Description("Optional: read only these items - 'Name', 'group/path/Name', 'group/path/' for everything below a group, a section of the tree such as 'Screens' or 'HMI tags', or item lines as list_project shows them, optionally ending with the formats to read, e.g. \"tag table 'Tags' [csv, xml]\" (case-insensitive; for HMI alarms 'DiscreteAlarms', 'AnalogAlarms' or 'AlarmClasses'). An entry that matches nothing is reported. Omit to read everything.")] string[]? items = null,
-        [Description("Optional: read only this PLC or HMI software name")] string? deviceName = null,
+        [Description("Optional: read only this PLC or HMI software name, or 'Devices & networks' for the hardware configuration")] string? deviceName = null,
         [Description("Read into a tree that has an _export_summary.txt but no _manifest.json (read by an older version, or generated), making it a working copy of the connected project. Default false.")] bool adoptExisting = false,
         [Description("Give WinCC Unified HMI tag table CSVs a Length column (the maximum length of String/WString tags). SLOW: an extra Openness call per tag. Remembered for the tree; omit to keep the tree's setting (off for a new tree).")] bool? hmiTagLength = null,
         [Description("Open the selected PLC watch tables that TIA Portal reports inconsistent in its editor, then read them: TIA Portal can refuse to export a valid table until it has been opened. The editor tabs stay open and the project may show unsaved changes. Default false.")] bool openWatchTables = false,
@@ -861,7 +871,7 @@ In a Multiuser local session the read also checks each item's mark state (about 
         using var progressLog = new ProgressLog(targetDirectory, $"read_source_tree {(partial ? "(partial) " : "")}- project {_session.ProjectName}", progress, cancellationToken);
         progressLog.Phase("export", cancellable: true);
         var (exported, devices) = await ExportItems(selection == null ? null : (_, kind, groupPath, name) => RequestedFormats(selection, kind, groupPath, name), deviceName, manifest, progressLog, openWatchTables, upgrade: true);
-        if (devices.Count == 0) return deviceName == null ? "No PLC or HMI devices found." : $"No PLC or HMI software named '{deviceName}'.";
+        if (devices.Count == 0) return NoDevices(deviceName);
 
         // From here on the tree changes: a cancel no longer stops the read halfway.
         progressLog.Phase("write files");
@@ -966,6 +976,7 @@ Writing rules per file type:
 - WinCC Unified screen ('Screens/<group path>/<screen>/', the files of TIA Portal V21.1's own export): <screen>.screen.hmi.yml (the screen), .screen.TextLibrary.hmi.yml and .screen.FontLibrary.hmi.yml (texts per language and fonts, referred to as TextLibrary.Text_1), .screen.VirtualEventModule.hmi.js and .screen.VirtualTriggerModule.hmi.js (the scripts of events and of script dynamizations); a file is absent when it would be empty. An import replaces the whole screen with what the files hold, or refuses them and changes nothing: what you leave out is gone or back at its default. A new item needs only its ObjectType, position and what differs from the default; the order of Items is the z-order. A text must be a reference: add it to the TextLibrary file. Removing an item that had a ValueConverter means removing that entry below ValueConverters too. TIA Portal renumbers texts, converters and entries, so read the file again before the next edit (the write refreshes it). Copy a screen by copying its folder and giving the folder, every file, the name below 'Screens:' and the ScriptFile entries the new name. A screen name can't contain a '.'. An existing screen stays in its group. HMI tags and property names that don't exist are imported without an error by TIA Portal; write_source_tree warns about them. Property names are the Openness names (describe_hmi_item_type).
   On TIA Portal V21, which has no such export, TiaMcp makes these files from the Openness object model and writes only what differs from the screen in the project; groups, layers, fonts Openness has no name for, formulas and the axis of a trend are not in the files and stay as they are. It can't change the order or layer of items or put new items in a group (a warning says so). A new screen takes about 0.2 s per item; failures are reported per property and the rest still applies.
 - WinCC Unified screen in its raw format ('.json', the Openness object model; pass the item as ""HMI screen 'Main' [json]"" to read_source_tree; a .json left by an older TiaMcp can be written as it is, and is read back as the files above): the screen's properties plus ""items"", one object per screen item with ""name"", ""type"" (see describe_hmi_item_type) and its properties under their Openness names; parts are nested objects, part lists arrays. Colors '#AARRGGBB', enums by member name, texts plain text in the editing language. Reserved keys: ""dynamizations"" ({""<Property>"": ""<HMI tag>""} or {""type"": ""Script"", ...}), ""events"" ({""<EventType>"": ""<JS code>""}), ""propertyEvents"" ({""<Property>:Change"": ...}). A FaceplateContainer has ""ContainedType"" (see list_library_types) and ""Interface"" (see read_faceplate_type): a plain value is static - a UDT-typed property takes the HMI tag name - and a binding is an object, {""type"": ""Tag"", ""Tag"": ""<HMI tag>""} or a script. Only values that differ from a new item are shown; leaving a property, dynamization or event out of the file doesn't reset it - set the default value, or null to remove a dynamization/script. Items are matched by name: a new name creates the item (appended - Openness has no z-order control), a changed type recreates it, a removed item is deleted (not when writing a tree read from another project). A new screen is created from a new file. Each property is set on its own; failures are reported per property and the rest still applies. SLOW: a screen is written item by item through Openness - a new screen (also a copy of an existing one: Openness can't copy Unified screens) or a forced write takes about 0.2 s per item, close to a minute for a screen of a few hundred items. An edit to a screen read into this tree writes only the changed properties and is fast. The read before and after each write adds a few seconds per screen.
+- Hardware configuration ('Devices & networks/Hardware.yml', TIA Portal V21.1 and later): only values can be changed - parameters, an interface's IPv4 Address ('192.168.0.1/24'), its ProfinetDeviceName (add or remove the '- Type: ''Profinet''' entry to set the name or have TIA Portal generate it), InputAddress and OutputAddress. All changed values are written, or none when one is refused. Adding, removing or renaming a device or module, its type or slot, and network connections are refused: that is done in TIA Portal. A removed line doesn't reset a value. PLC tags don't move along with an I/O address. TIA Portal takes some wrong values without an error (a PROFINET device number used twice): have the user compile the hardware in TIA Portal. The .tia.lock.json and .skipped.txt are read-only.
 - HMI alarms CSV: rows update or add alarms by name; in a tree read from this project a removed row deletes the alarm (a dry run names them). RaisedStateTag binds the trigger (a tag or member path whose base HMI tag exists); TriggerAddress is computed and read-only. EventText/InfoText are plain text in the editing language (formatted text stays a <body> fragment). AlarmClasses.csv: Name, Priority, Log; system classes accept no Priority change.
 
 Writes in dependency order: UDTs, then tag tables, then blocks, with UDTs and blocks each split into layers by what their source references (nested UDTs first; global DBs and called FBs before their callers and instance DBs), compiling the PLC between UDT layers - imports can fail, or a UDT can silently lose nested start values, when what they reference isn't there yet.
@@ -1004,6 +1015,7 @@ Writes '<sourceDirectory>/_import_report.txt' with one CREATED/UPDATED/SKIPPED/F
         // By either name: a tree without a manifest (generated, or from another project) keeps the
         // folder names it was made with.
         DeviceFamily? FamilyOf(string device) =>
+            string.Equals(device, HardwareKind.DeviceName, StringComparison.OrdinalIgnoreCase) && projectDevices.Any(d => d.Family == DeviceFamily.Project) ? DeviceFamily.Project :
             software.Where(s => string.Equals(s.Name, device, StringComparison.OrdinalIgnoreCase) || string.Equals(s.SoftwareName, device, StringComparison.OrdinalIgnoreCase))
                 .Select(s => (DeviceFamily?)projectDevices.First(d => d.Name == s.Name).Family).FirstOrDefault();
 
@@ -1192,9 +1204,11 @@ Writes '<sourceDirectory>/_import_report.txt' with one CREATED/UPDATED/SKIPPED/F
             notes.AddRange(logs.SelectMany(l => l.Notes));
 
             var unknown = new WriteLog();
-            unknown.Failed.AddRange(deviceItems.Where(i => !kinds.Any(k => k.Name == i.Kind)).Select(i => family == null
+            unknown.Failed.AddRange(deviceItems.Where(i => !kinds.Any(k => k.Name == i.Kind)).Select(i => family == null && i.Kind == HardwareKind.KindName
+                ? $"{i.Kind}: {HardwareKind.NeedsV21_1}"
+                : family == null
                 ? $"{Describe(i.Kind, i.GroupPath, i.ItemName)}: the project has no PLC or HMI software named '{deviceName}'"
-                : $"{Describe(i.Kind, i.GroupPath, i.ItemName)}: a {i.Kind} can't be written to {(family == DeviceFamily.Plc ? "a PLC" : family == DeviceFamily.HmiClassic ? "a classic WinCC HMI" : "a WinCC Unified HMI")}"));
+                : $"{Describe(i.Kind, i.GroupPath, i.ItemName)}: a {i.Kind} can't be written to {(family == DeviceFamily.Project ? $"'{deviceName}'" : family == DeviceFamily.Plc ? "a PLC" : family == DeviceFamily.HmiClassic ? "a classic WinCC HMI" : "a WinCC Unified HMI")}"));
             logs.Add(unknown);
 
             // See ISourceKind.XmlNeedsCompile.
@@ -1758,9 +1772,10 @@ Writes '<sourceDirectory>/_import_report.txt' with one CREATED/UPDATED/SKIPPED/F
                 return FormatsInLine(raw);
         }
 
-        if (SourceKinds.IsFixed(kind)) (groupPath, name) = (SectionOf(kind), ItemStem(kind, name));
+        // A kind without a section is selected by its folder, the device's.
+        var section = SectionOf(kind) is { Length: > 0 } s ? s : HardwareKind.DeviceName;
+        if (SourceKinds.IsFixed(kind)) (groupPath, name) = (section, ItemStem(kind, name));
         var label = Label(groupPath, name);
-        var section = SectionOf(kind);
         bool Selects(string path, string item)
         {
             if (!path.EndsWith("/")) return string.Equals(path, item, StringComparison.OrdinalIgnoreCase);
